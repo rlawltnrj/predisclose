@@ -73,9 +73,17 @@ def _cue(text: str) -> tuple[str, str] | None:
     return ("security", m.group(0)) if m else None
 
 
-_NOISE = re.compile(
-    r"<!--.*?-->|<details>.*?</details>|^\s*[-*] \[[ xX]\].*?$|<[a-zA-Z/][^<>]{0,300}>", re.DOTALL | re.MULTILINE
-)
+_NOISE = re.compile(r"^[ \t]*[-*] \[[ xX]\].*$|<[a-zA-Z/][^<>]{0,300}>", re.MULTILINE)
+MAX_TEXT = 200_000  # characters read of one document or comment
+
+
+def _without(text: str, start: str, end: str) -> str:
+    """Drop every start...end block in one pass (a regular expression is quadratic on hostile text)."""
+    kept, at = [], 0
+    while (opened := text.find(start, at)) >= 0 and (closed := text.find(end, opened)) >= 0:
+        kept.append(text[at:opened])
+        at = closed + len(end)
+    return " ".join([*kept, text[at:]])
 
 
 def passages(text: str) -> list[str]:
@@ -84,7 +92,8 @@ def passages(text: str) -> list[str]:
     HTML comments and folded sections (templates, bot output, copied release notes) are dropped.
     """
     out: list[str] = []
-    text = _NOISE.sub(" ", text or "")
+    text = _without(_without((text or "")[:MAX_TEXT], "<!--", "-->"), "<details>", "</details>")
+    text = _NOISE.sub(" ", text)
     for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.|#{1,6}|\|)\s)", text or ""):
         flat = " ".join(block.split())
         out += [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z`\"'(\[])", flat) if len(s) > 12]
@@ -321,7 +330,7 @@ def _code_comments(http: Http, repo: str, paths: list[str], hints: Hints) -> tup
         block: list[str] = []
         blocks: list[tuple[int, str]] = []
         for number, line in enumerate([*text.splitlines(), ""], 1):
-            m = COMMENT.search(line)
+            m = COMMENT.search(line[:2000])
             if m:
                 block.append(m.group(1))
             elif block:

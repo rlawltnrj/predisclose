@@ -1,6 +1,7 @@
 """Public-discussion check against canned responses. No network is used."""
 
 import json
+import time
 
 import httpx
 import pytest
@@ -260,6 +261,21 @@ def test_needs_hints_and_a_repository():
     assert run(Server(), files=(), words=()).status == "skipped"
     finding = Finding(package="widget", version="1.0", keywords=["x"])
     assert discussion.check(Server().http(), finding).status == "skipped"
+
+
+@pytest.mark.parametrize("text", ["\n" * 65000, " \n" * 32000, "<!--" * 16000, "<details>" * 7000, "allow " * 11000])
+def test_hostile_text_is_read_in_linear_time(text):
+    hints = discussion.Hints([FILE], ["save"], ["symlink"])
+    start = time.monotonic()
+    discussion.read_text(text, hints, here=True)
+    assert time.monotonic() - start < 1.0
+
+
+def test_hidden_blocks_are_dropped_but_the_rest_is_kept():
+    text = "One symlink rule.<!-- a bypass --> Two <details>x bypass</details> A symlink is by design. <!-- open"
+    kept = " ".join(discussion.passages(text))
+    assert "One symlink rule." in kept and "A symlink is by design." in kept
+    assert "bypass" not in kept
 
 
 def test_hostile_text_stays_text():
