@@ -97,12 +97,12 @@ def test_review_comment_on_the_affected_file():
 
 
 def test_draft_that_writes_the_behaviour_down_as_a_rule():
-    patch = "+Editors SHALL be able to list MCP servers.\n+No such restriction applies when RBAC is disabled."
+    patch = "+Guests SHALL be able to read the calendar.\n+No such restriction applies when sharing is disabled."
     server = Server(
-        opened=[pr(9, draft=True, body="Specify MCP and RBAC contracts", paths=["openspec/specs/tools/spec.md"])],
-        patches={9: [{"filename": "openspec/specs/tools/spec.md", "patch": patch}]},
+        opened=[pr(9, draft=True, body="Specify calendar and sharing contracts", paths=["docs/specs/calendar.md"])],
+        patches={9: [{"filename": "docs/specs/calendar.md", "patch": patch}]},
     )
-    ev = run(server, words=["MCP", "RBAC"]).evidence[0]
+    ev = run(server, words=["calendar", "sharing"]).evidence[0]
     assert (ev.id, ev.level) == ("#9", "strong")
     assert "draft open pull request" in ev.reasons[0]
     assert "intended" in ev.reasons[1]

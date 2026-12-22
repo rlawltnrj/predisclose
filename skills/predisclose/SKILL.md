@@ -16,7 +16,7 @@ Ecosystems: pypi, npm, cargo, go, maven, nuget, rubygems, composer, pub, hex. Fo
 not on a registry, use `--repo owner/name --version <tag-or-commit>` instead of `--pkg`.
 
 Pass two or three `--keyword` values: the feature, role, option or technique names a maintainer would
-use (`symlink`, `RBAC`, `user_id`). They are matched locally and never sent. Set `GITHUB_TOKEN`, or
+use (`symlink`, `guest role`, `max_size`). They are matched locally and never sent. Set `GITHUB_TOKEN`, or
 comments and reviews are not read.
 
 Report the five results in this order:
