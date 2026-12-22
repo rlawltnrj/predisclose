@@ -100,8 +100,8 @@ Limits and failures are shown, not hidden:
 - When there are more related pull requests than the check reads (75 open, 60 merged or closed, the
   added lines of 40), those that change the affected file come first and a note gives the numbers.
 - Private repositories are not read, even when your token could open them.
-- If something could not be read, the summary says what. With no match, the result is then an error,
-  not "none". Matches found before a failure are kept.
+- If something could not be read, the summary says what. With no match, or
+  only loose ones, the result is then an error, not "none". What was found before a failure is kept.
 - Keywords found in more than 15% of the listed pull requests (when at least 30 are listed), and the
   project's own name, are left out, with a note.
 - Without a token only the descriptions of 100 open pull requests are read.

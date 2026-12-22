@@ -686,6 +686,7 @@ def test_an_unknown_documents_repository_is_a_gap():
     ("A symlink bypass is not a vulnerability.", "intended"),
     ("It is allowed when mounted; this is by design, and links can still be followed.", "intended"),
     ("Allowed when mounted, so links can still be followed.", "limit"),
+    ("Following a symlink is allowed by design when mounted, so a guest can still use it.", "intended"),
 ])  # fmt: skip
 def test_which_phrase_of_a_sentence_counts(text, kind):
     assert discussion._cue(text)[0] == kind

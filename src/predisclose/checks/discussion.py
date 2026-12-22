@@ -60,6 +60,7 @@ _INTENDED_ANY_CASE = re.compile(INTENDED.pattern, re.IGNORECASE)
 # Phrases that describe what code does, not what its authors want. A sentence that also admits a gap
 # ("there is no permission check, so a guest can still ...") is about the gap.
 _DESCRIPTIVE = re.compile(r"(?:no|without)\b|allow", re.IGNORECASE)
+_ON_PURPOSE = re.compile(r"by design|intend|intentional|on purpose|expected", re.IGNORECASE)
 _NEGATED = re.compile(r"(?:\bnot|n't|\bnever) (?:an? |the |really |actually |being )?$", re.IGNORECASE)
 DOC_FILE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 DOC_TOPIC = re.compile(
@@ -79,7 +80,7 @@ def _cue(text: str) -> tuple[str, str] | None:
             continue  # "must" is an ordinary word; MUST and SHALL are requirement language
         if _NEGATED.search(text[max(0, m.start() - 24) : m.start()]):
             return "limit", f"not {words}"  # "this is not intended": a known problem, not a feature
-        if gap and _DESCRIPTIVE.match(words):
+        if gap and _DESCRIPTIVE.match(words) and not _ON_PURPOSE.search(words):
             described = True  # a later "by design" in the same sentence still wins
             continue
         return "intended", words
