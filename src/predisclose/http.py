@@ -166,9 +166,15 @@ class Http:
                 )
 
         text = response.text
-        # A body cut off in transit can arrive as "200"; never keep an answer that cannot be read.
-        readable = not as_json or not text or self._decode(text, True) is not None
-        if response.status_code in (200, 404) and readable:
+        # A body cut off in transit can arrive as "200", and GraphQL reports failures inside a "200".
+        # Never keep such an answer.
+        usable = True
+        if as_json and response.status_code == 200:
+            decoded = self._decode(text, True)
+            usable = decoded is not None and not (
+                url.endswith("/graphql") and isinstance(decoded, dict) and decoded.get("errors")
+            )
+        if response.status_code in (200, 404) and usable:
             self._cache_put(key, response.status_code, text)
         return response.status_code, self._decode(text, as_json)
 

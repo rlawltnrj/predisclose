@@ -1,14 +1,18 @@
 """Public-discussion check against canned responses. No network is used."""
 
 import json
+import re
 import time
 
 import httpx
 import pytest
+from rich.console import Console
 
+from predisclose import output
 from predisclose.checks import discussion
-from predisclose.http import Http, RateLimited
-from predisclose.models import Finding
+from predisclose.core import run_check
+from predisclose.http import Http
+from predisclose.models import Finding, Report
 from predisclose.sources import pulls
 
 REPO = "acme/widget"
@@ -31,14 +35,18 @@ def pr(number, *, title="Change", body="", state="OPEN", draft=False, paths=(), 
 
 
 class Server:
-    """Answers like GitHub for one repository and keeps every request it saw."""
+    """
+    Answers like GitHub for one repository and keeps every request it saw. A GraphQL answer holds
+    only the fields the query asked for, one page at a time, so a broken query fails the tests.
+    """
 
-    def __init__(self, opened=(), closed=(), linked=(), files=None, patches=None):
+    def __init__(self, opened=(), closed=(), linked=(), files=None, patches=None, docs=None):
         self.opened, self.closed, self.linked = list(opened), list(closed), list(linked)
-        self.files = files or {FILE: "x = 1\n"}
+        self.trees = {REPO: files or {FILE: "x = 1\n"}, **(docs or {})}
         self.patches = patches or {}
         self.sent: list[str] = []
-        self.refuse: list[httpx.Response] = []
+        self.refuse: list[httpx.Response] = []  # answers to the next GraphQL requests
+        self.broken: tuple[str, ...] = ()  # parts of URLs that answer 503
 
     def http(self, token="t"):
         return Http(use_cache=False, token=token, transport=httpx.MockTransport(self))
@@ -46,13 +54,16 @@ class Server:
     def __call__(self, request):
         url = str(request.url)
         self.sent.append(url + " " + request.content.decode())
+        if any(part in url for part in self.broken):
+            return httpx.Response(503, text="busy")
         if url == "https://api.github.com/graphql":
             return self.refuse.pop(0) if self.refuse else self.graphql(json.loads(request.content))
-        if "/git/trees/" in url:
-            return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in self.files]})
-        if url.startswith("https://raw.githubusercontent.com/"):
-            path = url.split("/HEAD/", 1)[-1]
-            return httpx.Response(200, text=self.files[path]) if path in self.files else httpx.Response(404)
+        for repo, files in self.trees.items():
+            if f"/repos/{repo}/git/trees/" in url:
+                return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in files]})
+            if url.startswith(f"https://raw.githubusercontent.com/{repo}/HEAD/"):
+                path = url.split("/HEAD/", 1)[1]
+                return httpx.Response(200, text=files[path]) if path in files else httpx.Response(404)
         if "/pulls/" in url:
             number = int(url.split("/pulls/")[1].split("/")[0])
             return httpx.Response(200, json=self.patches.get(number, []))
@@ -62,18 +73,41 @@ class Server:
                  "created_at": p["createdAt"], "body": p["body"]} for p in self.opened])  # fmt: skip
         return httpx.Response(404, json={})
 
+    @staticmethod
+    def select(pull, query):
+        """Only what the query names, with the real totals."""
+        lists = {"files": "first", "comments": "last", "reviews": "last"}
+        out = {k: v for k, v in pull.items() if k not in lists and re.search(rf"\b{k}\b", query)}
+        for k, end in lists.items():
+            if asked := re.search(rf"\b{k}\({end}: (\d+)\)", query):
+                cap = int(asked[1])
+                out[k] = {"totalCount": len(pull[k]["nodes"]), "nodes": pull[k]["nodes"][-cap:]}
+        return out
+
     def graphql(self, body):
-        query = body["query"]
+        query, v = body["query"], body["variables"]
         if "history(" in query:
-            nodes = [{"associatedPullRequests": {"nodes": [{"number": n}]}} for n in self.linked]
-            repo = {"object": {"history": {"nodes": nodes}}}
-        elif "states: [OPEN]" in query or "states: [MERGED, CLOSED]" in query:
+            nodes = [{"associatedPullRequests": {"nodes": [
+                {"number": n, "repository": {"nameWithOwner": home}}]}} for n, home in self.linked]  # fmt: skip
+            repo = {"nameWithOwner": REPO, "object": {"history": {"nodes": nodes}}}
+        elif "states: [" in query:
             found = self.opened if "states: [OPEN]" in query else self.closed
-            slim = [{k: v for k, v in p.items() if k not in ("comments", "reviews")} for p in found]
-            repo = {"pullRequests": {"totalCount": len(slim), "pageInfo": {"hasNextPage": False}, "nodes": slim}}
+            start = int(v["after"] or 0)
+            end = start + v["size"]
+            page = {"hasNextPage": end < len(found), "endCursor": str(end)}
+            nodes = [self.select(p, query) for p in found[start:end]]
+            repo = {"pullRequests": {"totalCount": len(found), "pageInfo": page, "nodes": nodes}}
         else:
-            repo = {f"p{p['number']}": p for p in [*self.opened, *self.closed] if f"p{p['number']}:" in query}
-        return httpx.Response(200, json={"data": {"repository": repo}})
+            known = {p["number"]: p for p in [*self.opened, *self.closed]}
+            asked = [int(n) for n in re.findall(r"\bp(\d+): pullRequest", query)]
+            repo = {f"p{n}": self.select(known[n], query) if n in known else None for n in asked}
+            missing = [{"type": "NOT_FOUND", "message": "Could not resolve"} for n in asked if n not in known]
+            if missing:
+                return httpx.Response(200, json={"data": {"repository": repo}, "errors": missing})
+        return httpx.Response(200, text=json.dumps({"data": {"repository": repo}}))
+
+    def read_in_full(self):
+        return [int(n) for line in self.sent for n in re.findall(r"p(\d+): pullRequest", line)]
 
 
 def run(server, *, files=(FILE,), words=("symlink",), functions=(), docs=None, token="t"):
@@ -111,7 +145,7 @@ def test_draft_that_writes_the_behaviour_down_as_a_rule():
 
 def test_pull_request_known_only_through_a_commit():
     old = pr(10, state="MERGED", body="Symlink targets are not checked. This is by design.", paths=[FILE])
-    server = Server(linked=[10])
+    server = Server(linked=[(10, REPO), (11, "someone/fork")])
     server.closed = [old]
     original = server.graphql
 
@@ -123,6 +157,7 @@ def test_pull_request_known_only_through_a_commit():
 
     server.graphql = hidden
     assert run(server).evidence[0].id == "#10"
+    assert 11 not in server.read_in_full()  # a pull request of another repository
 
 
 def test_security_document_and_code_comment():
@@ -149,7 +184,7 @@ def test_unrelated_pull_requests_are_not_listed():
     )
     result = run(server)
     assert result.status == "none"
-    assert "No passage matches" in result.summary
+    assert "No passage" in result.summary
 
 
 def test_quiet_fix_that_never_says_security():
@@ -188,15 +223,77 @@ def test_project_name_is_not_a_keyword_and_the_closest_match_comes_first():
     assert any("own name" in n for n in result.notes)
 
 
-def test_common_words_are_dropped_and_the_affected_file_is_read_first(monkeypatch):
-    monkeypatch.setattr(discussion, "MAX_PAST", 3)
+def test_common_words_are_dropped():
     noise = [pr(100 + i, state="MERGED", body="acmesuite: symlink bypass", paths=["src/x.py"]) for i in range(40)]
     fix = pr(50, state="MERGED", body="acmesuite: resolve the mount_mode target.", paths=[FILE])
     result = run(Server(closed=[*noise, fix]), words=["acmesuite", "mount_mode"])
     assert [e.id for e in result.evidence] == ["#50"]
     assert any("Too common" in n and "acmesuite" in n for n in result.notes)
-    result = run(Server(closed=[*noise[:20], fix]), words=["symlink", "mount_mode"])
-    assert result.evidence[0].id == "#50"
+
+
+def test_the_affected_file_is_read_before_pull_requests_that_only_share_words(monkeypatch):
+    monkeypatch.setattr(discussion, "MAX_PAST", 3)
+    wordy = [pr(100 + i, state="MERGED", body="symlink and mount_mode", paths=["src/x.py"]) for i in range(20)]
+    fix = pr(50, state="MERGED", title="Tidy", paths=[FILE], comments=["The mount_mode target can still escape."])
+    server = Server(closed=[*wordy, fix])
+    result = run(server, words=["symlink", "mount_mode"])
+    assert server.read_in_full() == [50, 100, 101]
+    assert (result.evidence[0].id, result.evidence[0].level) == ("#50", "strong")
+    assert any("Read 3 of 21 related merged or closed" in n for n in result.notes)
+
+
+def test_another_keyword_never_removes_a_match():
+    server = Server(opened=[pr(8, body="A symlink is by design.", paths=["src/other.py"])])
+    assert [(e.id, e.level) for e in run(server).evidence] == [("#8", "medium")]
+    assert [(e.id, e.level) for e in run(server, words=["symlink", "mount_mode"]).evidence] == [("#8", "info")]
+
+
+def test_added_lines_of_a_rejected_pull_request():
+    patch = "@@ -1,2 +1,3 @@\n x\n+# A symlink is by design.\n y"
+    server = Server(
+        closed=[pr(8, state="CLOSED", body="Docs.", paths=[FILE])], patches={8: [{"filename": FILE, "patch": patch}]}
+    )
+    ev = run(server).evidence[0]
+    assert (ev.id, ev.level) == ("#8", "strong")
+    assert "text it adds to mounts.py" in ev.reasons[1]
+
+
+def test_separate_changes_are_not_read_as_one_sentence():
+    patch = "@@ -2 +2 @@\n+Resolve the symlink\n x\n@@ -600 +600 @@\n+This other case is by design.\n x"
+    changed = [{"filename": "docs/security.md", "patch": patch}]
+    server = Server(opened=[pr(8, paths=["docs/security.md"])], patches={8: changed})
+    assert not [e for e in run(server, words=["symlink"], files=()).evidence if e.level == "strong"]
+
+
+@pytest.mark.parametrize("text", ["A symlink here is not intended.", "This symlink isn't by design."])
+def test_negated_intention_is_a_known_gap(text):
+    hit = discussion.read_text(text, discussion.Hints([FILE], [], ["symlink"]), here=True)
+    assert hit.kind == "limit"
+
+
+def test_must_in_ordinary_prose_does_not_hide_a_later_phrase():
+    hints = discussion.Hints([], [], ["symlink"])
+    hit = discussion.read_text("You must know a symlink is by design.", hints, here=True)
+    assert (hit.kind, hit.cue) == ("intended", "by design")
+
+
+def test_one_hint_is_never_strong():
+    one = discussion.Hints([], ["close_file"], [])
+    assert discussion.read_text("The close_file call is by design.", one, here=False).level == "medium"
+    same = discussion.Hints([], [], ["symlink", "Symlink", " SYMLINK "])
+    assert discussion.read_text("Symlink is by design.", same, here=False).level == "medium"
+
+
+def test_an_advisory_id_outranks_loose_security_words():
+    server = Server(closed=[
+        pr(8, state="MERGED", body="Security cleanup for the parser.", paths=[FILE], comments=["See CVE-2026-1234."])
+    ])  # fmt: skip
+    assert run(server).evidence[0].level == "medium"
+
+
+def test_unrelated_security_talk_is_not_listed_without_a_token():
+    server = Server(opened=[pr(8, body="This is an ordinary security change.")])
+    assert run(server, files=(), token=None).status == "none"
 
 
 def test_private_words_are_never_sent():
@@ -206,13 +303,23 @@ def test_private_words_are_never_sent():
     assert not any(SECRET in line or "do_secret_thing" in line for line in server.sent)
 
 
+def test_requests_for_documents_do_not_depend_on_the_words():
+    docs = {f"guide/{i:03}.md": "text" for i in range(80)} | {"zebra_option.md": "text", "walrus.md": "text"}
+    asked = []
+    for word in ("zebra_option", "walrus"):
+        server = Server(docs={"acme/docs": docs})
+        run(server, words=[word], docs="acme/docs")
+        asked.append(server.sent)
+    assert asked[0] == asked[1]
+
+
 def test_unread_discussions_are_an_error_not_none(monkeypatch):
     monkeypatch.setattr(pulls.time, "sleep", lambda s: None)
     server = Server()
     server.refuse = [httpx.Response(403, text="secondary rate limit") for _ in range(9)]
     result = run(server)
     assert result.status == "error"
-    assert "not fully read" in result.summary
+    assert "Not everything was read" in result.summary
 
 
 def test_waits_once_on_the_per_minute_limit(monkeypatch):
@@ -228,24 +335,94 @@ def test_hourly_limit_is_not_waited_for(monkeypatch):
     monkeypatch.setattr(pulls.time, "sleep", lambda s: pytest.fail("must not wait"))
     server = Server()
     server.refuse = [httpx.Response(403, headers={"x-ratelimit-remaining": "0"}, text="rate limit")]
-    with pytest.raises(RateLimited):
-        pulls.index(server.http(), REPO, "OPEN", 10)
+    listing = pulls.index(server.http(), REPO, "OPEN", 10)
+    assert "rate limit" in listing.gap
 
 
 def test_big_or_cut_off_answers_are_asked_again_in_smaller_pages():
-    server = Server(opened=[pr(6, body="A symlink is by design.", paths=[FILE])])
-    server.refuse = [httpx.Response(502, text="<html>"), httpx.Response(200, text='{"data": {"repos')]
-    listed, total = pulls.index(server.http(), REPO, "OPEN", 10)
-    assert (len(listed), total) == (1, 1)
+    server = Server(opened=[pr(n) for n in range(1, 41)])
+    timeout = {"data": None, "errors": [{"message": "Something went wrong"}]}
+    server.refuse = [
+        httpx.Response(502, text="<html>"),
+        httpx.Response(200, text='{"data": {"repos'),
+        httpx.Response(200, json=timeout),
+    ]
+    listing = pulls.index(server.http(), REPO, "OPEN", 100)
+    assert (len(listing.pulls), listing.total, listing.gap) == (40, 40, "")
     sizes = [json.loads(line.split(" ", 1)[1])["variables"]["size"] for line in server.sent]
-    assert sizes == [50, 25, 12]
+    assert sizes == [50, 25, 12, 6, 6, 6, 6, 6, 6, 6]
+
+
+def test_paging_that_does_not_advance_stops():
+    server = Server()
+    page = {"totalCount": 9, "pageInfo": {"hasNextPage": True, "endCursor": "X"}, "nodes": []}
+    server.graphql = lambda body: httpx.Response(200, json={"data": {"repository": {"pullRequests": page}}})
+    assert "did not advance" in pulls.index(server.http(), REPO, "OPEN", 100).gap
+    assert len(server.sent) == 1
+
+
+def test_one_unreadable_pull_request_does_not_take_the_others_with_it():
+    server = Server(opened=[pr(n, body="symlink", paths=[FILE], comments=["by design: symlink"]) for n in (1, 2, 3)])
+    original = server.graphql
+
+    def flaky(body):
+        return httpx.Response(502) if "p2: pullRequest" in body["query"] else original(body)
+
+    server.graphql = flaky
+    result = run(server)
+    assert {e.id: e.level for e in result.evidence} == {"#1": "strong", "#3": "strong", "#2": "medium"}
+    assert "1 related open pull request could not be read" in result.summary
+
+
+@pytest.mark.parametrize("part", ["/pulls/8/files", "/git/trees/", f"HEAD/{FILE}", "HEAD/SECURITY.md"])
+def test_a_failed_read_is_an_error_unless_something_was_found(part):
+    server = Server(opened=[pr(8, paths=[FILE])], files={FILE: "x\n", "SECURITY.md": "Hello there, reader.\n"})
+    server.broken = (part, "/contents/")
+    assert run(server).status == "error"
+    server.opened.append(pr(9, body="A symlink is by design.", paths=[FILE]))
+    result = run(server)
+    assert (result.status, result.level) == ("found", "strong")
+    assert "Not everything was read" in result.summary
+
+
+@pytest.mark.parametrize("repository", [
+    {"pullRequests": {"totalCount": "x", "pageInfo": None, "nodes": [None, 3, {"number": None, "files": [1]}]}},
+    {"pullRequests": None, "object": 4},
+    {"pullRequests": {"nodes": {"a": 1}}, "object": {"history": {"nodes": [{"associatedPullRequests": 7}]}}},
+])  # fmt: skip
+def test_malformed_answers_do_not_crash_the_run(repository):
+    server = Server()
+    server.graphql = lambda body: httpx.Response(200, json={"data": {"repository": repository}})
+    finding = Finding(repo=REPO, version="1", files=[FILE], keywords=["symlink"])
+    report = run_check(server.http(), finding, ("discussion", "route"))
+    assert [r.check for r in report.results] == ["public_discussion", "where_to_report"]
+    assert report.results[0].status in ("none", "error")
+
+
+def test_anonymous_listing_failure_is_an_error():
+    server = Server()
+    server.broken = ("/pulls?",)
+    assert run(server, token=None).status == "error"
+
+
+def test_long_pull_requests_are_reported_as_read_in_part():
+    server = Server(opened=[pr(8, paths=[FILE], comments=[f"note {i}" for i in range(60)])])
+    assert any("read in part" in n for n in run(server).notes)
 
 
 def test_cut_off_answers_are_not_cached(tmp_path):
-    answers = [httpx.Response(200, text='{"data": {"a'), httpx.Response(200, json={"ok": 1})]
+    answers = [
+        httpx.Response(200, text='{"data": {"a'),
+        httpx.Response(200, text=""),
+        httpx.Response(200, json={"ok": 1}),
+        httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]}),
+        httpx.Response(200, json={"data": 1}),
+    ]
     http = Http(cache_dir=tmp_path, transport=httpx.MockTransport(lambda r: answers.pop(0)))
-    assert http.get_json("https://api.github.com/x") == (200, None)
-    assert http.get_json("https://api.github.com/x") == (200, {"ok": 1})
+    url = "https://api.github.com/x"
+    assert [http.get_json(url)[1] for _ in range(4)] == [None, None, {"ok": 1}, {"ok": 1}]
+    assert "errors" in http.post_json("https://api.github.com/graphql", {})[1]
+    assert http.post_json("https://api.github.com/graphql", {})[1] == {"data": 1}
     http.close()
 
 
@@ -278,7 +455,17 @@ def test_hidden_blocks_are_dropped_but_the_rest_is_kept():
     assert "bypass" not in kept
 
 
-def test_hostile_text_stays_text():
-    body = "A symlink is by design \x1b[2J[link=https://evil.example]x[/link] | <script>"
-    ev = run(Server(opened=[pr(12, body=body, paths=[FILE])])).evidence[0]
-    assert "\x1b" not in " ".join(ev.reasons)
+def test_hostile_text_stays_text(capsys):
+    body = "A symlink is by design \x1b[2J[link=https://evil.example]x[/link] | [a](https://evil.example)"
+    server = Server(opened=[pr(12, title="one\ud800two [bold]", body=body, paths=[FILE])])
+    result = run(server)
+    assert "\x1b" not in " ".join(result.evidence[0].reasons)
+    report = Report("0", "now", Finding(repo=REPO, version="1"), [result], [])
+    output.to_terminal(report, Console(force_terminal=False, width=300))
+    shown = capsys.readouterr().out
+    assert "[link=https://evil.example]x[/link]" in shown  # shown as text, not turned into a link
+    assert "onetwo [bold]" in shown
+    markdown = output.to_markdown(report)
+    assert "\\[a\\](https://evil.example)" in markdown
+    for text in (shown, markdown, output.to_json(report)):
+        text.encode("utf-8")

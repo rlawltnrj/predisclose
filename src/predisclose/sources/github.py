@@ -27,29 +27,37 @@ def private_reporting_enabled(http: Http, repo: str) -> bool | None:
     return None
 
 
-def raw_file(http: Http, repo: str, path: str) -> str | None:
+def read_file(http: Http, repo: str, path: str) -> tuple[str | None, bool]:
     """
-    Read a file from the default branch without spending API quota. raw.githubusercontent.com
-    sometimes fails to serve a file that exists; only a 404 means the file is missing, so any
-    other answer is retried once through the contents API. That retry is best effort: a rate limit
-    or network error there must not discard the rest of the route answer.
+    Read a file from the default branch without spending API quota. Returns (text, answered):
+    (None, True) means the file does not exist, (None, False) that it could not be read.
+
+    raw.githubusercontent.com sometimes fails to serve a file that exists; only a 404 means the file
+    is missing, so any other answer is retried once through the contents API. That retry is best
+    effort: a rate limit or network error there must not discard the rest of the answer.
     """
     status, text = http.get_text(f"{RAW}/{repo}/HEAD/{path}")
     if status == 200:
-        return text or None
+        return text or None, True
     if status == 404:
-        return None
+        return None, True
     try:
         status, data = http.get_json(f"{API}/repos/{repo}/contents/{quote(path)}")
     except (RateLimited, NetworkError):
-        return None
+        return None, False
+    if status == 404:
+        return None, True
     if status != 200 or not isinstance(data, dict) or data.get("encoding") != "base64":
-        return None
+        return None, False
     try:
         decoded = base64.b64decode(str(data.get("content") or ""), validate=False)
     except (ValueError, binascii.Error):
-        return None
-    return decoded.decode("utf-8", errors="replace") or None
+        return None, False
+    return decoded.decode("utf-8", errors="replace") or None, True
+
+
+def raw_file(http: Http, repo: str, path: str) -> str | None:
+    return read_file(http, repo, path)[0]
 
 
 GO_PSEUDO = re.compile(r"v\d+\.\d+\.\d+-(?:[0-9A-Za-z.]+\.)?(?:0\.)?\d{14}-([0-9a-f]{12})(?:\+incompatible)?")

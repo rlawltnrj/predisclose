@@ -21,7 +21,7 @@ uv venv && uv pip install -e ".[dev]"
 .venv/bin/ruff check . && .venv/bin/pytest -q
 GITHUB_TOKEN=$(gh auth token) .venv/bin/python scripts/eval_recall.py 5   # live, ~3 min
 GITHUB_TOKEN=$(gh auth token) .venv/bin/python scripts/eval_routes.py     # live, 10 projects
-GITHUB_TOKEN=$(gh auth token) .venv/bin/python scripts/eval_discussion.py 8   # live, ~1 min per case
+GITHUB_TOKEN=$(gh auth token) .venv/bin/python scripts/eval_discussion.py 2   # live, 14 cases, ~1 min each
 ```
 
 ## Rules the code keeps (do not break these)

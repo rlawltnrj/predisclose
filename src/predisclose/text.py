@@ -8,7 +8,8 @@ import re
 
 # C0 controls except tab and newline, DEL, C1 controls (covers ESC and CSI sequences), and
 # bidirectional overrides/isolates, which can visually reorder a line.
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# Unpaired surrogates (possible in JSON escapes) cannot be written as UTF-8.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def clean(value: object) -> str:

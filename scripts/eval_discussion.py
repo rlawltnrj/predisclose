@@ -9,7 +9,10 @@ file, and up to three identifiers from the advisory text. It never gets the pull
   * control: the same repository with a file the pull request did not touch and the identifiers of
              another project's advisory. Anything strong or medium here is noise.
 
-Usage:  GITHUB_TOKEN=... python scripts/eval_discussion.py [cases] [skip]
+Usage:  GITHUB_TOKEN=... python scripts/eval_discussion.py [per_ecosystem] [start]
+
+`start` skips that many projects in each ecosystem, so a sample nobody has looked at stays available
+for measuring after the check was changed.
 
 Slow on purpose (about half a minute per case): GitHub limits server time per minute.
 Prints one line per case and a summary. It has no pass mark; the numbers belong in the docs.
@@ -25,6 +28,7 @@ from predisclose.checks import discussion
 from predisclose.http import Http, NetworkError, RateLimited, github_token_from_env
 from predisclose.models import LEVELS, Finding
 from predisclose.sources import github
+from predisclose.text import one_line
 
 API = github.API
 SOURCE = re.compile(r"\.(?:py|js|ts|tsx|jsx|go|rs|java|kt|rb|php|c|cc|cpp|h|cs|ex|exs|scala|vue)$")
@@ -42,7 +46,7 @@ def keywords(advisory: dict, path: str) -> list[str]:
     return [w for w, _ in found.most_common(3)]
 
 
-def sample(http: Http, count: int, skip: int) -> list[dict]:
+def sample(http: Http, per: int, start: int) -> list[dict]:
     cases: list[dict] = []
     repos: set[str] = set()
     url, params = f"{API}/advisories", {"type": "reviewed", "per_page": 100, "sort": "published"}
@@ -68,27 +72,31 @@ def sample(http: Http, count: int, skip: int) -> list[dict]:
             words = keywords(adv, path)
             if not words:
                 continue
-            if taken >= 4:  # a few from each ecosystem
-                break
             taken += 1
             repos.add(repo)
+            if taken <= start:
+                continue
             cases.append(
                 {"id": adv["ghsa_id"], "repo": repo, "number": number, "file": path, "words": words, "touched": touched}
             )
-            if len(cases) >= count + skip:
-                return cases[skip:]
-    return cases[skip:]
+            if taken >= start + per:
+                break
+    return cases
+
+
+def say(text: str) -> None:
+    print(one_line(text), flush=True)  # file names and errors come from strangers
 
 
 def main() -> int:
-    count = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-    skip = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    per = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+    start = int(sys.argv[2]) if len(sys.argv) > 2 else 0
     token = github_token_from_env()
     if not token:
         print("GITHUB_TOKEN is required")
         return 2
     http = Http(token=token)
-    cases = sample(http, count, skip)
+    cases = sample(http, per, start)
     ranks: list[int | None] = []
     noise: list[tuple[int, int]] = []
     errors = 0
@@ -102,10 +110,9 @@ def main() -> int:
             rank = next((n for n, e in enumerate(useful, 1) if e.id == target), None)
             below = next((e.level for e in result.evidence if e.id == target), "absent")
             ranks.append(rank)
-            print(
+            say(
                 f"{case['id']} {case['repo']} {target} {case['file'].rsplit('/', 1)[-1]} {case['words']}: "
-                + (f"rank {rank} of {len(useful)}" if rank else f"MISS ({below}; {len(useful)} listed)"),
-                flush=True,
+                + (f"rank {rank} of {len(useful)}" if rank else f"MISS ({below}; {len(useful)} listed)")
             )
             listing = github.tree_paths(http, case["repo"], "HEAD")
             others = [p for p in (listing[0] if listing else []) if SOURCE.search(p) and not SKIP.search(p)]
@@ -116,10 +123,10 @@ def main() -> int:
                 )
                 levels = [e.level for e in discussion.check(http, control).evidence]
                 noise.append((levels.count("strong"), levels.count("medium")))
-                print(f"    control {control.files[0]}: {noise[-1][0]} strong, {noise[-1][1]} medium", flush=True)
+                say(f"-- control {control.files[0]}: {noise[-1][0]} strong, {noise[-1][1]} medium")
         except (NetworkError, RateLimited) as exc:
             errors += 1
-            print(f"{case['id']} {case['repo']}: not measured ({exc})", flush=True)
+            say(f"{case['id']} {case['repo']}: not measured ({exc})")
     hits = [r for r in ranks if r]
     print(f"\nrecall {len(hits)}/{len(ranks)}; in the top 5: {sum(r <= 5 for r in hits)}; not measured: {errors}")
     if noise:

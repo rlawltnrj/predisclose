@@ -37,7 +37,8 @@ def _result_word(status: str, level: str) -> str:
 
 
 def to_json(report: Report) -> str:
-    return json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+    text = json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+    return text.encode("utf-8", "replace").decode("utf-8")  # unpaired surrogates cannot be printed
 
 
 def to_terminal(report: Report, console: Console, *, max_evidence: int = 5) -> None:
