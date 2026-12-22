@@ -18,6 +18,7 @@ from predisclose.text import clean, md_text, md_url, one_line
 LABELS = {
     "public_record": "Public record",
     "public_fix": "Public fix",
+    "public_discussion": "Public discussion",
     "recent_activity": "Recent activity",
     "where_to_report": "Where to report",
 }

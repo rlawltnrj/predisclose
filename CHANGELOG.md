@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- New check, **public discussion** (`--only discussion`): reads open, draft, merged and rejected
+  pull requests (descriptions, comments, reviews, review comments, and lines added to the affected
+  file or to security and specification documents), security documents (also in a separate
+  `--docs-repo`), and comments in the affected file. It lists passages that already describe the
+  behaviour, admit a gap ("does not cover ..."), or call it intended, and pull requests that change
+  the affected file and name your keywords without mentioning security. All matching is local.
+- A response cut off in transit but marked "200" is no longer cached for six hours.
+- With a token set, the rate-limit message no longer suggests setting one.
+
 ## 0.1.4 (2026-11-23)
 
 - Where to report: a SECURITY.md that raw.githubusercontent.com failed to serve was treated as

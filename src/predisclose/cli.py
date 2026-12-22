@@ -127,7 +127,12 @@ def check(
     function: Annotated[list[str], typer.Option("--function", help="Affected function. Repeatable.")] = [],  # noqa: B006
     keyword: Annotated[list[str], typer.Option("--keyword", "-k", help="Extra word to look for. Repeatable.")] = [],  # noqa: B006
     from_file: Annotated[Path | None, typer.Option("--from", help="Read the finding from a TOML file.")] = None,
-    only: Annotated[str | None, typer.Option("--only", help="Comma list of checks: known,fixes,activity,route")] = None,
+    only: Annotated[
+        str | None, typer.Option("--only", help="Comma list of checks: known,fixes,discussion,activity,route")
+    ] = None,
+    docs_repo: Annotated[
+        str | None, typer.Option("--docs-repo", help="Separate documentation repository to read as well, owner/name.")
+    ] = None,
     json_out: Annotated[bool, typer.Option("--json", help="Print JSON instead of a table.")] = False,
     markdown: Annotated[Path | None, typer.Option("--markdown", help="Also write a Markdown report here.")] = None,
     show_queries: Annotated[bool, typer.Option("--show-queries", help="List every request that was sent.")] = False,
@@ -143,9 +148,13 @@ def check(
         if bad:
             _fail(f"unknown check(s): {', '.join(bad)}; choose from {', '.join(ALL_CHECKS)}")
 
+    docs = parse_repo(docs_repo) if docs_repo else None
+    if docs_repo and not docs:
+        _fail(f"cannot understand documentation repository {docs_repo!r}; use owner/name or a GitHub URL")
+
     http = Http(dry_run=dry_run, use_cache=not no_cache, token=github_token_from_env())
     try:
-        report = run_check(http, finding, checks)
+        report = run_check(http, finding, checks, docs)
     finally:
         http.close()
 

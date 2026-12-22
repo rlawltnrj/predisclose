@@ -7,8 +7,8 @@ advisories, and where does the project want reports. It also keeps a local ledge
 
 ## Layout
 
-- `src/predisclose/sources/`: one module per public data source (`osv`, `ghsa`, `github`, `registry`)
-- `src/predisclose/checks/`: the four checks (`known`, `fixes`, `activity`, `route`) and `similarity`
+- `src/predisclose/sources/`: one module per public data source (`osv`, `ghsa`, `github`, `pulls`, `registry`)
+- `src/predisclose/checks/`: the five checks (`known`, `fixes`, `discussion`, `activity`, `route`) and `similarity`
 - `src/predisclose/core.py`: runs the checks; `cli.py`: Typer commands; `output.py` + `text.py`: rendering
 - `src/predisclose/http.py`: the only HTTP client (query log, cache, token handling, redirects)
 - `tests/`: offline tests with `httpx.MockTransport`; `scripts/eval_recall.py` and
@@ -21,13 +21,15 @@ uv venv && uv pip install -e ".[dev]"
 .venv/bin/ruff check . && .venv/bin/pytest -q
 GITHUB_TOKEN=$(gh auth token) .venv/bin/python scripts/eval_recall.py 5   # live, ~3 min
 GITHUB_TOKEN=$(gh auth token) .venv/bin/python scripts/eval_routes.py     # live, 10 projects
+GITHUB_TOKEN=$(gh auth token) .venv/bin/python scripts/eval_discussion.py 8   # live, ~1 min per case
 ```
 
 ## Rules the code keeps (do not break these)
 
 1. Public data only. No feature may reproduce, scan, or test a target, or post anything anywhere.
 2. Nothing the user writes about their finding (keywords, functions, CWE, notes) leaves the machine.
-   Only package, version, repository and file paths are sent. Keep `docs/privacy.md` exact.
+   Only package, version, repository, file paths and pull request numbers are sent. Never use a
+   search API with the user's words. Keep `docs/privacy.md` exact.
 3. Never word a result as "new" or "unreported": private reports by others are invisible.
 4. Every request goes through `Http`, is logged for `--show-queries`, and redirects are followed
    only to the same host over https. The GitHub token goes only to `api.github.com`.

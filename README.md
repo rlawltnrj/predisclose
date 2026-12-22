@@ -7,12 +7,13 @@
 
 ![Terminal recording: predisclose checking jinja2 2.10 for a sandbox finding, showing public advisories, later fixes, and the reporting channel](https://raw.githubusercontent.com/rlawltnrj/predisclose/main/docs/demo.gif)
 
-`predisclose` looks at public data only and answers four questions about an open-source project:
+`predisclose` looks at public data only and answers five questions about an open-source project:
 
 1. **Public record**: is there already a public advisory that looks like your finding? (OSV, GitHub Advisory Database)
 2. **Public fix**: has the affected code changed since the version you tested?
-3. **Recent activity**: has this area had advisories recently? Busy areas get more parallel reports.
-4. **Where to report**: what channel does the project ask for? (SECURITY.md, GitHub private vulnerability reporting, security.txt)
+3. **Public discussion**: does a pull request (open, draft, merged or rejected), a review comment, a security document or a code comment already describe this behaviour, or call it intended?
+4. **Recent activity**: has this area had advisories recently? Busy areas get more parallel reports.
+5. **Where to report**: what channel does the project ask for? (SECURITY.md, GitHub private vulnerability reporting, security.txt)
 
 It also keeps a **local ledger** of the reports you have sent, with deadlines and an export for your portfolio that hides anything not yet public.
 
@@ -41,7 +42,7 @@ followed, and the reporting channel came from the organization-wide policy in `p
 - It does **not** say a finding is new. Reports sent privately by other people are invisible to everyone except the maintainers. "No public record" is the strongest thing any tool can honestly say.
 - It does **not** reproduce, scan, or test anything. It only reads public metadata.
 - It does **not** send reports for you or post anything anywhere.
-- It does **not** send your description of the issue anywhere. Only the package name, version, repository, and the file paths you pass leave your machine; CWE ids, function names and keywords are matched locally. `--show-queries` lists every request.
+- It does **not** send your description of the issue anywhere. Only the package name, version, repository, the file paths you pass, and the numbers of pull requests it opens leave your machine; CWE ids, function names and keywords are matched locally. `--show-queries` lists every request.
 
 ## Install
 
@@ -63,6 +64,10 @@ predisclose check --pkg npm:express --version 4.17.1 --cwe CWE-601
 
 # A GitHub repository that is not on a registry (version = tag or commit)
 predisclose check --repo owner/name --version v1.2.0 --file src/parser.c --function parse_header
+
+# Has anyone already written about it, or called it intended? (needs GITHUB_TOKEN for comments)
+predisclose check --repo owner/name --version v1.2.0 --file src/mounts.py \
+  --keyword symlink --keyword "block list" --only discussion
 
 # Only the reporting channel
 predisclose route owner/name

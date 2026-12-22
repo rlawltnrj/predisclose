@@ -65,7 +65,7 @@ class Evidence:
 
 @dataclass
 class CheckResult:
-    check: str  # public_record | public_fix | recent_activity | where_to_report
+    check: str  # public_record | public_fix | public_discussion | recent_activity | where_to_report
     status: str  # found | none | skipped | error
     level: str  # one of LEVELS
     summary: str

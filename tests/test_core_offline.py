@@ -214,8 +214,14 @@ def test_malformed_public_data_does_not_crash_the_run():
 
     http = Http(use_cache=False, transport=httpx.MockTransport(weird))
     report = run_check(http, Finding(ecosystem="PyPI", package="widget", version="1.0.0"))
-    assert len(report.results) == 4
-    assert {r.check for r in report.results} == {"public_record", "public_fix", "recent_activity", "where_to_report"}
+    assert len(report.results) == 5
+    assert {r.check for r in report.results} == {
+        "public_record",
+        "public_fix",
+        "public_discussion",
+        "recent_activity",
+        "where_to_report",
+    }
 
 
 def test_tested_versions_own_release_is_not_a_later_fix():

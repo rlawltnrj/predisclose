@@ -1,6 +1,6 @@
 # How predisclose works
 
-`predisclose check` runs four independent checks. Each one reads public data, explains every
+`predisclose check` runs five independent checks. Each one reads public data, explains every
 match, and never raises because a source is missing: a check that cannot run says why and the
 others continue.
 
@@ -65,13 +65,46 @@ A Go pseudo-version (`v0.0.0-20210226172049-e18ecbb05110`) uses its commit.
 - Without `--file`, release notes published after the tested version are searched for security
   words.
 
-## 3. Recent activity
+## 3. Public discussion
+
+An advisory is not the only way a behaviour becomes public. A maintainer may write "this does not
+cover symlinks" in the description of a fix, a reviewer may describe the bypass in a comment, a
+draft may write the behaviour down as a rule. This check reads those texts:
+
+- Pull requests. All open ones (up to 1,500, drafts included) and the 400 newest merged or closed
+  ones are listed with their description and changed paths. Those that change the affected file, or
+  name your hints, are read in full: comments, reviews, review comments, and the lines they add to
+  the affected file or to documents about security, permissions or specifications. Pull requests
+  GitHub links to the latest commits of the affected file are read as well.
+- Up to 15 documents of the repository about security, permissions, trust or specifications, and
+  the same for `--docs-repo owner/name` when the documentation lives elsewhere.
+- Comments in the affected file.
+
+A passage is listed when it contains a telling phrase next to one of your hints:
+
+| Level | Rule |
+|---|---|
+| strong | words such as *by design*, *out of scope*, *does not cover*, *bypass*, *can still*, near a keyword and the affected file, or near two keywords |
+| medium | such words near one hint only; a pull request that changes the affected file and has security words near a keyword or in its title, or names a GHSA or CVE id; or a pull request that changes the affected file and names a keyword without saying "security" (a quiet fix) |
+| info | security words in a pull request that is otherwise only loosely related |
+
+The affected file comes first: when there are more related pull requests than the check reads (75
+open, 60 merged or closed), those that change it are read before those that only share a word.
+Keywords found in more than 15% of the listed pull requests, and the project's own name, are left
+out, with a note.
+
+The wording is matched, not understood, so read every match in context. If pull requests could not
+be read completely, the summary says so, and an empty result is an error, not "none". Without a
+token only the descriptions of 100 open pull requests are read. The check needs `--file`,
+`--function` or `--keyword`; keywords help most (feature, role and option names).
+
+## 4. Recent activity
 
 All advisories for the package (and published advisories of the repository) from the last 365
 days are listed. Those that resemble your finding are marked *medium*: areas with recent similar
 advisories tend to receive parallel reports from other researchers.
 
-## 4. Where to report
+## 5. Where to report
 
 1. `SECURITY.md` in the repository (`/`, `.github/`, `docs/`), else in the owner's `.github`
    repository, as GitHub itself does.
