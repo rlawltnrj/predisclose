@@ -9,6 +9,9 @@
   behaviour, admit a gap ("does not cover ..."), or call it intended, and pull requests that change
   the affected file and name your keywords without mentioning security. All matching is local.
 - A response cut off in transit but marked "200" is no longer cached for six hours.
+- Weekly live check: an advisory that covers several ecosystems is now tested with its package from
+  the sampled ecosystem. It used the first package listed, so a Maven or GitHub Actions name was
+  looked up on npm or Go and counted as a miss (2026-12-21).
 - With a token set, the rate-limit message no longer suggests setting one.
 
 ## 0.1.4 (2026-11-23)
