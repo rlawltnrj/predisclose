@@ -8,6 +8,8 @@
   `--docs-repo`), and comments in the affected file. It lists passages that already describe the
   behaviour, admit a gap ("does not cover ..."), or call it intended, and pull requests that change
   the affected file and name your keywords without mentioning security. All matching is local.
+  Measured on two samples of 14 published advisories, the fixing pull request was listed for 10 and
+  6 of them; no control had a strong match (see Validation in the README).
 - A response cut off in transit but marked "200" is no longer cached for six hours.
 - Weekly live check: an advisory that covers several ecosystems is now tested with its package from
   the sampled ecosystem. It used the first package listed, so a Maven or GitHub Actions name was

@@ -126,7 +126,20 @@ The reporting-channel parser was checked by hand against the policies of curl, e
 Jinja, Django, Node.js, OpenSSL, Go, Rails and Next.js (all ten match), and its test suite holds
 our own examples of each layout it has to handle. `scripts/eval_routes.py` repeats that check.
 
-Both scripts run every week in the
+`scripts/eval_discussion.py` measures the public-discussion check. It gives the check a repository, one
+source file and up to three identifiers from a published advisory, and asks whether the pull request that
+fixed the problem is listed at medium or above. The control is an untouched file of the same repository
+with another project's identifiers.
+
+| Run (2026-12-23) | Fixing pull request found | In the top 5 | Control: strong matches | Control: medium matches, average |
+|---|---|---|---|---|
+| Sample A, 14 advisories | 10 / 14 | 8 | 0 of 14 | 0.3 |
+| Sample B, 14 advisories | 6 / 14 | 6 | 0 of 14 | 0.6 |
+
+The rules were not adjusted to either sample. The samples are small and differ a lot, so expect this check
+to miss a good part of what is public: an empty answer is not evidence that nobody has discussed the issue.
+
+`eval_recall.py` and `eval_routes.py` run every week in the
 [live-check workflow](https://github.com/rlawltnrj/predisclose/actions/workflows/live-check.yml),
 which opens an issue when either check fails.
 
