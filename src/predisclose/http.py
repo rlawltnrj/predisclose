@@ -19,7 +19,14 @@ NOT_FOUND_TTL = 30 * 60
 
 
 class RateLimited(Exception):
-    """GitHub refused the request because the hourly or per-minute quota is used up."""
+    """
+    GitHub refused the request because a quota is used up. `wait` is set when it is the short-term
+    limit (requests or server time per minute) and waiting that many seconds should be enough.
+    """
+
+    def __init__(self, message: str, wait: int | None = None) -> None:
+        super().__init__(message)
+        self.wait = wait
 
 
 def private_file(path: Path) -> Path:
@@ -39,6 +46,10 @@ def private_file(path: Path) -> Path:
 
 
 class NetworkError(Exception):
+    pass
+
+
+class TimedOut(NetworkError):
     pass
 
 
@@ -70,6 +81,7 @@ class Http:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.queries: list[str] = []
+        self.waited = 0  # seconds spent waiting for a rate limit in this run
         self.dry_run = dry_run
         self.ttl = ttl
         self.token = token
@@ -145,14 +157,29 @@ class Http:
                 when = ""
                 if reset and reset.isdigit():
                     when = f" (resets at {time.strftime('%H:%M:%S %Z', time.localtime(int(reset)))})"
+                retry = response.headers.get("retry-after") or ""
+                wait = None if remaining == "0" else int(retry) if retry.isdecimal() else 60
                 raise RateLimited(
                     "GitHub API rate limit reached"
                     + when
-                    + ". Set GITHUB_TOKEN to raise the limit, e.g. export GITHUB_TOKEN=$(gh auth token)"
+                    + (
+                        ". Wait a minute and run it again."
+                        if self.token
+                        else ". Set GITHUB_TOKEN to raise the limit, e.g. export GITHUB_TOKEN=$(gh auth token)"
+                    ),
+                    wait=wait if self.token else None,
                 )
 
         text = response.text
-        if response.status_code in (200, 404):
+        # A body cut off in transit can arrive as "200", and GraphQL reports failures inside a "200".
+        # Never keep such an answer.
+        usable = True
+        if as_json and response.status_code == 200:
+            decoded = self._decode(text, True)
+            usable = decoded is not None and not (
+                url.endswith("/graphql") and isinstance(decoded, dict) and decoded.get("errors")
+            )
+        if response.status_code in (200, 404) and usable:
             self._cache_put(key, response.status_code, text)
         return response.status_code, self._decode(text, as_json)
 
@@ -173,6 +200,8 @@ class Http:
                 response = self._client.request(
                     method, current, params=current_params, json=body, headers=headers
                 )
+            except httpx.TimeoutException as exc:
+                raise TimedOut(f"{method} {current}: {type(exc).__name__}") from exc
             except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
                 raise NetworkError(f"{method} {current}: {exc}") from exc
             if not response.is_redirect:

@@ -64,7 +64,12 @@ def sample(http: Http, ecosystem: str, n: int) -> list[dict]:
     out = []
     for adv in data if status == 200 and isinstance(data, list) else []:
         cwes = [c["cwe_id"] for c in adv.get("cwes") or [] if c.get("cwe_id")]
-        vulns = adv.get("vulnerabilities") or []
+        # One advisory can cover packages of several ecosystems; take the one that was asked for.
+        vulns = [
+            v
+            for v in adv.get("vulnerabilities") or []
+            if ((v.get("package") or {}).get("ecosystem") or "").lower() == GHSA_ECOSYSTEM[ecosystem].lower()
+        ]
         if not cwes or not vulns or adv.get("withdrawn_at"):
             continue
         v = vulns[0]

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 (2026-12-23)
+
+- New check, **public discussion** (`--only discussion`): reads open, draft, merged and rejected
+  pull requests (descriptions, comments, reviews, review comments, and lines added to the affected
+  file or to security and specification documents), security documents (also in a separate
+  `--docs-repo`), and comments in the affected file. It lists passages that already describe the
+  behaviour, admit a gap ("does not cover ..."), or call it intended, and pull requests that change
+  the affected file and name your keywords without mentioning security. All matching is local.
+  Measured on two samples of 14 published advisories, the fixing pull request was listed for 10 and
+  6 of them; no control had a strong match (see Validation in the README).
+- A response cut off in transit but marked "200" is no longer cached for six hours.
+- Weekly live check: an advisory that covers several ecosystems is now tested with its package from
+  the sampled ecosystem. It used the first package listed, so a Maven or GitHub Actions name was
+  looked up on npm or Go and counted as a miss (2026-12-21).
+- With a token set, the rate-limit message no longer suggests setting one.
+- `--json`: C1 control characters in public text are escaped, because some terminals obey them.
+
 ## 0.1.4 (2026-11-23)
 
 - Where to report: a SECURITY.md that raw.githubusercontent.com failed to serve was treated as

@@ -27,29 +27,39 @@ def private_reporting_enabled(http: Http, repo: str) -> bool | None:
     return None
 
 
-def raw_file(http: Http, repo: str, path: str) -> str | None:
+def read_file(http: Http, repo: str, path: str) -> tuple[str | None, bool]:
     """
-    Read a file from the default branch without spending API quota. raw.githubusercontent.com
-    sometimes fails to serve a file that exists; only a 404 means the file is missing, so any
-    other answer is retried once through the contents API. That retry is best effort: a rate limit
-    or network error there must not discard the rest of the route answer.
+    Read a file from the default branch without spending API quota. Returns (text, answered):
+    (None, True) means the file does not exist, (None, False) that it could not be read. The text of an
+    empty file is "".
+
+    raw.githubusercontent.com sometimes fails to serve a file that exists; only a 404 means the file
+    is missing, so any other answer is retried once through the contents API. That retry is best
+    effort: a rate limit or network error there must not discard the rest of the answer.
     """
-    status, text = http.get_text(f"{RAW}/{repo}/HEAD/{path}")
+    status, text = http.get_text(f"{RAW}/{repo}/HEAD/{quote(path)}")
     if status == 200:
-        return text or None
+        return text or "", True
     if status == 404:
-        return None
+        return None, True
     try:
         status, data = http.get_json(f"{API}/repos/{repo}/contents/{quote(path)}")
     except (RateLimited, NetworkError):
-        return None
+        return None, False
+    if status == 404:
+        return None, True
     if status != 200 or not isinstance(data, dict) or data.get("encoding") != "base64":
-        return None
+        return None, False
     try:
         decoded = base64.b64decode(str(data.get("content") or ""), validate=False)
     except (ValueError, binascii.Error):
-        return None
-    return decoded.decode("utf-8", errors="replace") or None
+        return None, False
+    return decoded.decode("utf-8", errors="replace"), True
+
+
+def raw_file(http: Http, repo: str, path: str) -> str | None:
+    """The text of a file on the default branch, or None if it is missing, empty or unreadable."""
+    return read_file(http, repo, path)[0] or None
 
 
 GO_PSEUDO = re.compile(r"v\d+\.\d+\.\d+-(?:[0-9A-Za-z.]+\.)?(?:0\.)?\d{14}-([0-9a-f]{12})(?:\+incompatible)?")
@@ -81,6 +91,14 @@ def resolve_version(
     return None
 
 
+def is_public(http: Http, repo: str) -> bool | None:
+    """False for a private repository the token can see, None when GitHub did not say."""
+    status, data = http.get_json(f"{API}/repos/{repo}")
+    if status != 200 or not isinstance(data, dict):
+        return None
+    return data.get("private") is not True and data.get("visibility", "public") == "public"
+
+
 def tree_paths(http: Http, repo: str, ref: str) -> tuple[list[str], bool] | None:
     """All file paths at a ref. Returns (paths, truncated) or None."""
     status, data = http.get_json(
@@ -88,7 +106,8 @@ def tree_paths(http: Http, repo: str, ref: str) -> tuple[list[str], bool] | None
     )
     if status != 200 or not isinstance(data, dict):
         return None
-    paths = [str(t.get("path")) for t in data.get("tree") or [] if t.get("type") == "blob"]
+    tree = data.get("tree") if isinstance(data.get("tree"), list) else []
+    paths = [str(t["path"]) for t in tree if isinstance(t, dict) and t.get("type") == "blob" and t.get("path")]
     return paths, bool(data.get("truncated"))
 
 

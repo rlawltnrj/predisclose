@@ -25,5 +25,12 @@ Read these before trusting a result.
 8. **SECURITY.md parsing is heuristic.** It handles the common layouts and common ways of saying
    "do not use X", but not every phrasing. Always open the policy and read it. When a project has no `SECURITY.md`, its website may state a different
    preference than the one shown.
-9. **Rate limits.** Without a token, GitHub allows 60 API requests per hour. One full check uses
-   about 10 of them (more with several `--file` paths). Set `GITHUB_TOKEN`.
+9. **Discussions are matched by wording.** The public-discussion check can miss a text that uses
+   other words than your hints, older pull requests that no recent commit of the file leads to,
+   issues, chat rooms and forums. In source files it reads comment lines, but of a multi-line
+   docstring only the first. Folded sections of pull requests are not read. A match can also be about something else. "None" is not proof.
+10. **Rate limits.** Without a token, GitHub allows 60 API requests per hour. One full check uses
+   about 10 of them (more with several `--file` paths). Set `GITHUB_TOKEN`. The public-discussion
+   check takes about half a minute to two minutes on large repositories, because GitHub also limits
+   server time per minute; it waits for that limit, at most two minutes in one run, and then reports
+   what it could not read.

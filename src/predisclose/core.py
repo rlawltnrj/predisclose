@@ -8,15 +8,16 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from predisclose import __version__
-from predisclose.checks import activity, fixes, known, route
+from predisclose.checks import activity, discussion, fixes, known, route
 from predisclose.http import Http, NetworkError, RateLimited
 from predisclose.models import CheckResult, Finding, Report
 from predisclose.sources import github, osv, registry
 
-ALL_CHECKS = ("known", "fixes", "activity", "route")
+ALL_CHECKS = ("known", "fixes", "discussion", "activity", "route")
 CHECK_NAMES = {
     "known": known.NAME,
     "fixes": fixes.NAME,
+    "discussion": discussion.NAME,
     "activity": activity.NAME,
     "route": route.NAME,
 }
@@ -54,7 +55,9 @@ def repo_from_advisories(finding: Finding, advisories: list) -> tuple[str | None
     return None, "Advisories point to different repositories; pass --repo to check fixes and the reporting channel."
 
 
-def run_check(http: Http, finding: Finding, checks: Iterable[str] = ALL_CHECKS) -> Report:
+def run_check(
+    http: Http, finding: Finding, checks: Iterable[str] = ALL_CHECKS, docs_repo: str | None = None
+) -> Report:
     wanted = [c for c in ALL_CHECKS if c in set(checks)]
     results: list[CheckResult] = []
     repo_note = None
@@ -149,6 +152,11 @@ def run_check(http: Http, finding: Finding, checks: Iterable[str] = ALL_CHECKS) 
         results.append(
             blocked(fixes.NAME, needs_repo=True)
             or _guard(fixes.NAME, lambda: fixes.check(http, finding, advisories))
+        )
+    if "discussion" in wanted:
+        results.append(
+            blocked(discussion.NAME, needs_repo=True)
+            or _guard(discussion.NAME, lambda: discussion.check(http, finding, docs_repo))
         )
     if "activity" in wanted:
         results.append(
