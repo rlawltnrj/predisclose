@@ -81,6 +81,7 @@ class Http:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.queries: list[str] = []
+        self.waited = 0  # seconds spent waiting for a rate limit in this run
         self.dry_run = dry_run
         self.ttl = ttl
         self.token = token
@@ -157,7 +158,7 @@ class Http:
                 if reset and reset.isdigit():
                     when = f" (resets at {time.strftime('%H:%M:%S %Z', time.localtime(int(reset)))})"
                 retry = response.headers.get("retry-after") or ""
-                wait = None if remaining == "0" else min(int(retry), 90) if retry.isdigit() else 60
+                wait = None if remaining == "0" else int(retry) if retry.isdecimal() else 60
                 raise RateLimited(
                     "GitHub API rate limit reached"
                     + when

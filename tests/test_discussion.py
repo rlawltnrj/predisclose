@@ -188,7 +188,7 @@ def test_unrelated_pull_requests_are_not_listed():
     )
     result = run(server)
     assert result.status == "none"
-    assert "No passage" in result.summary
+    assert discussion.NO_MATCH in result.summary
 
 
 def test_quiet_fix_that_never_says_security():
@@ -581,3 +581,102 @@ def test_hostile_text_stays_text(capsys):
     assert "\\[a\\](https://evil.example)" in markdown
     for text in (shown, markdown, output.to_json(report)):
         text.encode("utf-8")
+
+
+def test_a_failing_github_is_given_up_after_a_few_tries():
+    many = [pr(n, body="symlink", paths=[FILE]) for n in range(1, 60)]
+    server = Server(opened=many, closed=[pr(n, state="MERGED", paths=[FILE]) for n in range(100, 160)])
+    original = server.graphql
+    server.graphql = lambda body: httpx.Response(504) if ": pullRequest(" in body["query"] else original(body)
+    result = run(server)
+    assert sum("p1: pullRequest" in s or ": pullRequest(" in s for s in server.sent) < 20
+    assert "could not be read" in result.summary
+
+
+def test_waiting_has_a_limit_for_the_whole_run(monkeypatch):
+    waits = []
+    monkeypatch.setattr(pulls.time, "sleep", waits.append)
+    server = Server(opened=[pr(n, paths=[FILE]) for n in range(1, 400)])
+    original, turn = server.graphql, iter(range(10_000))
+    limit = httpx.Response(403, text="secondary rate limit")
+    server.graphql = lambda body: limit if next(turn) % 2 == 0 else original(body)
+    run(server)
+    assert sum(waits) <= pulls.MAX_WAIT
+
+
+def test_a_long_retry_after_is_not_waited_for(monkeypatch):
+    monkeypatch.setattr(pulls.time, "sleep", lambda s: pytest.fail("must not wait"))
+    server = Server()
+    server.refuse = [httpx.Response(403, headers={"retry-after": "3600"}, text="secondary rate limit")]
+    assert "rate limit" in pulls.index(server.http(), REPO, "OPEN", 10).gap
+
+
+def test_changes_are_not_asked_for_again_after_the_limit():
+    server = Server(opened=[pr(n, paths=[FILE]) for n in range(1, 30)])
+    original = server.__class__.__call__
+
+    def refuse(request):
+        if "/files" in str(request.url):
+            server.sent.append(str(request.url))
+            return httpx.Response(403, headers={"x-ratelimit-remaining": "0"}, text="rate limit")
+        return original(server, request)
+
+    http = Http(use_cache=False, token="t", transport=httpx.MockTransport(refuse))
+    result = discussion.check(http, Finding(repo=REPO, version="1", files=[FILE], keywords=["symlink"]))
+    assert result.status == "error"
+    assert sum(s.endswith("/files?per_page=100") for s in server.sent) == 1
+
+
+def test_a_listed_file_that_is_missing_is_a_gap():
+    server = Server(files={FILE: "# A symlink is by design.\n"})
+    original = server.__class__.__call__
+
+    def moved(request):
+        return httpx.Response(404) if f"HEAD/{FILE}" in str(request.url) else original(server, request)
+
+    http = Http(use_cache=False, token="t", transport=httpx.MockTransport(moved))
+    result = discussion.check(http, Finding(repo=REPO, version="1", files=[FILE], keywords=["symlink"]))
+    assert result.status == "error"
+    assert "1 affected file could not be read" in result.summary
+
+
+def test_texts_that_only_name_the_hints_are_listed_last():
+    body = "Each symlink was followed outside the root when mount_mode was rw."
+    server = Server(
+        closed=[pr(3, title="Resolve symlink before applying mount_mode", body=body, state="MERGED", paths=["a.py"])],
+        files={FILE: "x = 1\n", "SECURITY.md": "Symlink traversal is a security problem we know about.\n"},
+    )
+    result = run(server, words=("symlink", "mount_mode"))
+    assert (result.status, result.level) == ("found", "info")
+    assert {e.id for e in result.evidence} == {"#3", "SECURITY.md"}
+
+
+def test_short_hints_are_named_and_short_korean_words_count():
+    server = Server(opened=[pr(4, body="권한 s3 can still bypass", paths=[FILE])])
+    result = run(server, words=("s3", "권한", "symlink"))
+    assert result.level == "strong"
+    assert any("s3" in n and "Too short" in n for n in result.notes)
+
+
+def test_method_calls_name_the_function():
+    server = Server(opened=[pr(4, body="`self.resolve_mount()` can still follow links out of the root.")])
+    assert run(server, words=(), functions=("resolve_mount",)).evidence[0].level == "medium"
+
+
+def test_a_gap_is_not_called_intended():
+    text = "There is no permission check, so a guest can still follow a symlink."
+    assert discussion._cue(text)[0] == "limit"
+    assert discussion._cue("By design, a guest can still follow a symlink.")[0] == "intended"
+
+
+def test_folded_sections_of_documents_are_read():
+    text = "<details><summary>Scope</summary>\n\nA symlink in a mount is out of scope.\n\n</details>\n"
+    server = Server(files={FILE: "x = 1\n", "SECURITY.md": text})
+    assert run(server).evidence[0].id == "SECURITY.md"
+
+
+def test_an_unknown_documents_repository_is_a_gap():
+    server = Server(opened=[pr(9, body="A symlink is by design.", paths=[FILE])])
+    result = run(server, docs="acme/typo")
+    assert result.status == "found"
+    assert "acme/typo was not found" in result.summary

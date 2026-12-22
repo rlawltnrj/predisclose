@@ -7,6 +7,7 @@ messages and policies are written by strangers and must not control the terminal
 from __future__ import annotations
 
 import json
+import re
 
 from rich.console import Console
 from rich.markup import escape
@@ -38,6 +39,8 @@ def _result_word(status: str, level: str) -> str:
 
 def to_json(report: Report) -> str:
     text = json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
+    # json.dumps escapes C0 but not C1 control characters, which some terminals obey.
+    text = re.sub(r"[\x7f-\x9f]", lambda m: f"\\u{ord(m[0]):04x}", text)
     return text.encode("utf-8", "replace").decode("utf-8")  # unpaired surrogates cannot be printed
 
 

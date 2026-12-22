@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-23)
 
 - New check, **public discussion** (`--only discussion`): reads open, draft, merged and rejected
   pull requests (descriptions, comments, reviews, review comments, and lines added to the affected
@@ -15,6 +15,7 @@
   the sampled ecosystem. It used the first package listed, so a Maven or GitHub Actions name was
   looked up on npm or Go and counted as a miss (2026-12-21).
 - With a token set, the rate-limit message no longer suggests setting one.
+- `--json`: C1 control characters in public text are escaped, because some terminals obey them.
 
 ## 0.1.4 (2026-11-23)
 

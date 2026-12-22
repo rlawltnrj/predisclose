@@ -57,6 +57,9 @@ LIMITED = re.compile(
 )
 ADVISORY_ID = re.compile(r"\bGHSA(?:-[0-9a-z]{4}){3}\b|\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
 _INTENDED_ANY_CASE = re.compile(INTENDED.pattern, re.IGNORECASE)
+# Phrases that describe what code does, not what its authors want. A sentence that also admits a gap
+# ("there is no permission check, so a guest can still ...") is about the gap.
+_DESCRIPTIVE = re.compile(r"(?:no|without|allow)", re.IGNORECASE)
 _NEGATED = re.compile(r"(?:\bnot|n't|\bnever) (?:an? |the |really |actually |being )?$", re.IGNORECASE)
 DOC_FILE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 DOC_TOPIC = re.compile(
@@ -74,6 +77,8 @@ def _cue(text: str) -> tuple[str, str] | None:
             continue  # "must" is an ordinary word; MUST and SHALL are requirement language
         if _NEGATED.search(text[max(0, m.start() - 24) : m.start()]):
             return "limit", f"not {words}"  # "this is not intended": a known problem, not a feature
+        if _DESCRIPTIVE.match(words) and (gap := LIMITED.search(text)):
+            return "limit", gap.group(0)
         return "intended", words
     m = LIMITED.search(text)
     if m:
@@ -97,13 +102,16 @@ def _without(text: str, start: str, end: str) -> str:
     return " ".join([*kept, text[at:]])
 
 
-def passages(text: str) -> list[str]:
+def passages(text: str, *, document: bool = False) -> list[str]:
     """
-    Sentences and list items. Code fences and quotes stay, since reviewers quote code. Checklists,
-    HTML comments and folded sections (templates, bot output, copied release notes) are dropped.
+    Sentences and list items. Code fences and quotes stay, since reviewers quote code. Checklists and
+    HTML comments are dropped, and in discussions also folded sections (bot output, copied release
+    notes); in a document those are part of the text.
     """
     out: list[str] = []
-    text = _without(_without(text[:MAX_TEXT], "<!--", "-->"), "<details>", "</details>")
+    text = _without(text[:MAX_TEXT], "<!--", "-->")
+    if not document:
+        text = _without(text, "<details>", "</details>")
     text = _NOISE.sub(" ", text)
     for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.|#{1,6}|\|)\s)", text):
         flat = _EMPHASIS.sub(r"\1", " ".join(block.split()).replace("\u2019", "'").replace("*", ""))
@@ -128,17 +136,29 @@ class Hints:
     def words(self, text: str) -> list[str]:
         """Keywords and function names in the text."""
         low = text.lower()
-        return [w for w in _unique([*self.keywords, *self.functions]) if token(low, w.lower())]
+        called = {f for f in self.functions if _called(low, f.lower())}
+        return [w for w in _unique([*self.keywords, *self.functions]) if token(low, w.lower()) or w in called]
 
     def names(self, text: str) -> list[str]:
         return [*self.files_in(text), *self.words(text)]
+
+
+def _called(text: str, function: str) -> bool:
+    """`self.name` and `module.name` are the function too, which `token` leaves out for file names."""
+    return re.search(rf"(?<=\.){re.escape(function)}(?![A-Za-z0-9_])", text) is not None
+
+
+def _too_short(word: str) -> bool:
+    """Under three letters means little in English; two syllables or characters are a word elsewhere."""
+    word = word.strip()
+    return len(word) < (3 if word.isascii() else 2)
 
 
 def _unique(values: Iterable[str]) -> list[str]:
     """Trimmed, without repeats that differ only in case, and without words too short to mean much."""
     seen: dict[str, str] = {}
     for v in values:
-        if len(v.strip()) >= 3:
+        if not _too_short(v):
             seen.setdefault(v.strip().lower(), v.strip())
     return list(seen.values())
 
@@ -161,7 +181,7 @@ def _excerpt(passage: str, needle: str) -> str:
     return ("..." if start else "") + flat[start : start + EXCERPT] + ("..." if start + EXCERPT < len(flat) else "")
 
 
-def read_text(text: str, hints: Hints, *, here: bool) -> Hit | None:
+def read_text(text: str, hints: Hints, *, here: bool, document: bool = False) -> Hit | None:
     """
     The most telling passage of one text. `here` means the text is attached to the affected file
     (a review comment on it, a comment inside it), which counts as naming the place.
@@ -174,7 +194,7 @@ def read_text(text: str, hints: Hints, *, here: bool) -> Hit | None:
     best: Hit | None = None
     best_rank: tuple[int, bool, int] = (-1, False, 0)
     place_only = not (hints.keywords or hints.functions)
-    parts = passages(text)
+    parts = passages(text, document=document)
     for i, part in enumerate(parts):
         cue = _cue(part)
         if cue is None:
@@ -201,7 +221,7 @@ def read_text(text: str, hints: Hints, *, here: bool) -> Hit | None:
     return best
 
 
-NO_MATCH = "No passage in them matches your hints."
+NO_MATCH = "None of them names your hints together with a telling phrase."
 SAYS = {
     "intended": "may describe this as intended",
     "limit": "may already describe this gap",
@@ -277,6 +297,15 @@ def _pull_evidence(pull: Pull, texts: list[Text], hints: Hints, affected: set[st
     return _item("github", f"#{pull.number}", pull.title, text.url or pull.url, pull.date, hit.level, reasons)
 
 
+def _named_only(pull: Pull, texts: list[Text], hints: Hints) -> Evidence | None:
+    """It names two hints but nothing telling near them: listed last, not left out."""
+    words = _unique(w for t in [Text("title", pull.title, pull.url), *texts] for w in hints.words(t.body))
+    if len(words) < 2:
+        return None
+    reasons = [pull.label(), f"names {', '.join(words[:6])}, without a telling phrase near them"]
+    return _item("github", f"#{pull.number}", pull.title, pull.url, pull.date, "info", reasons)
+
+
 def _item(source: str, ident: str, title: str, url: str, date: str | None, level: str, reasons: list[str]) -> Evidence:
     return Evidence(source=source, id=ident, title=title, url=url, date=date or None, level=level, reasons=reasons)
 
@@ -294,6 +323,8 @@ class Reading:
     notes: list[str] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)  # failures: with no match, the result is an error
     clipped: int = 0
+    listed: set[str] = field(default_factory=set)  # affected paths that are in the repository's file list
+    broken: int = 0  # changes of pull requests that failed in a row
 
     def gap(self, text: str) -> None:
         if text not in self.gaps:
@@ -398,18 +429,22 @@ class Reading:
     def _judge(self, pull: Pull, affected: set[str], patches: list[int]) -> None:
         texts = list(pull.texts)
         spec = {p for p in pull.paths if _policy_doc(p)} | (affected & set(pull.paths))
-        if spec and patches[0] <= 0:
+        if spec and self.broken >= pulls.MAX_FAILURES:
+            self.gap("the added lines of further pull requests were not read, because GitHub kept failing")
+        elif spec and patches[0] <= 0:
             patches[1] += 1
         elif spec:
             patches[0] -= 1
             hidden: list[str] = []
             try:
                 texts += pulls.added_lines(self.http, self.repo, pull, spec, hidden)
+                self.broken = 0
                 if hidden:
                     self.gap(f"GitHub does not show the change of #{pull.number} to {', '.join(hidden[:3])}")
             except (RateLimited, NetworkError) as exc:
+                self.broken = pulls.MAX_FAILURES if isinstance(exc, RateLimited) else self.broken + 1
                 self.gap(str(exc))
-        ev = _pull_evidence(pull, texts, self.hints, affected)
+        ev = _pull_evidence(pull, texts, self.hints, affected) or _named_only(pull, texts, self.hints)
         if ev:
             self.evidence.append(ev)
 
@@ -447,8 +482,8 @@ class Reading:
                 failed += 1
                 continue
             count += 1
-            hit = read_text(self.text(text), self.hints, here=False)
-            if hit and hit.level != "info":
+            hit = read_text(self.text(text), self.hints, here=False, document=True)
+            if hit:
                 url = f"https://github.com/{repo}/blob/HEAD/{quote(path)}"
                 reasons = _reasons("a document", hit)
                 self.evidence.append(_item("docs", posixpath.basename(path), path, url, None, hit.level, reasons))
@@ -464,13 +499,13 @@ class Reading:
         count = failed = 0
         for path in self.affected[:MAX_FILES]:
             text, answered = github.read_file(self.http, self.repo, path)
-            failed += not answered
             if text is None:
+                failed += not answered or path in self.listed  # listed but missing was not read either
                 continue
             count += 1
             for number, comment in comment_blocks(text):
                 hit = read_text(self.text(comment), self.hints, here=True)
-                if hit and hit.level != "info":
+                if hit and (hit.level != "info" or hit.words):
                     url = f"https://github.com/{self.repo}/blob/HEAD/{quote(path)}#L{number}"
                     ident = f"{posixpath.basename(path)}:{number}"
                     reasons = _reasons("a code comment", hit)
@@ -534,19 +569,26 @@ def check(http: Http, finding: Finding, docs_repo: str | None = None) -> CheckRe
             NAME, "skipped", "none", "Need --file, --function or --keyword (3 letters or more, not the project's name)."
         )
 
+    reading = Reading(http, finding.repo, hints, [])
     for repo in filter(None, (finding.repo, docs_repo)):
         public = github.is_public(http, repo) if http.token else True  # a token may open private repositories
         if public is False:
             return CheckResult(NAME, "skipped", "none", f"{repo} is private; only public discussions are read.")
-        if public is None:
+        if public is None and repo == finding.repo:
             return CheckResult(NAME, "error", "none", f"GitHub did not say whether {repo} is public.")
+        if public is None:
+            reading.gap(f"{repo} was not found, or GitHub did not say whether it is public")
+            docs_repo = None
 
-    reading = Reading(http, finding.repo, hints, [])
     for typed in finding.files:
         paths, notes = resolve_paths(http, finding.repo, ["HEAD"], typed)
         reading.affected += [p for p in paths if p not in reading.affected]
         reading.notes += notes
+    if listing := github.tree_paths(http, finding.repo, "HEAD") if finding.files else None:
+        reading.listed = set(listing[0]) & set(reading.affected)
     hints.files += [p for p in reading.affected if p not in hints.files]
+    if short := [w.strip() for w in [*keywords, *finding.functions] if w.strip() and _too_short(w)]:
+        reading.notes.append(f"Too short to tell anything apart, so not used: {', '.join(short)}")
     if len(keywords) < len(finding.keywords):
         reading.notes.append("The project's own name is not used as a keyword: it matches almost everything.")
     if not hints.keywords:

@@ -27,8 +27,10 @@ Read these before trusting a result.
    preference than the one shown.
 9. **Discussions are matched by wording.** The public-discussion check can miss a text that uses
    other words than your hints, older pull requests that no recent commit of the file leads to,
-   issues, chat rooms and forums. A match can also be about something else. "None" is not proof.
+   issues, chat rooms and forums. In source files it reads comment lines, but of a multi-line
+   docstring only the first. Folded sections of pull requests are not read. A match can also be about something else. "None" is not proof.
 10. **Rate limits.** Without a token, GitHub allows 60 API requests per hour. One full check uses
    about 10 of them (more with several `--file` paths). Set `GITHUB_TOKEN`. The public-discussion
    check takes about half a minute to two minutes on large repositories, because GitHub also limits
-   server time per minute; it waits once when that limit is reached.
+   server time per minute; it waits for that limit, at most two minutes in one run, and then reports
+   what it could not read.

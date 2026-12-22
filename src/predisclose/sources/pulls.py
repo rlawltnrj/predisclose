@@ -20,6 +20,8 @@ PAGE = 12  # pull requests read in full per request
 INDEX_PAGE = 50  # pull requests listed per request (description and changed paths only)
 MIN_INDEX_PAGE = 5
 COMMENTS, REVIEWS, REVIEW_COMMENTS = 50, 30, 30
+MAX_WAIT = 120  # seconds one run waits for rate limits, all requests together
+MAX_FAILURES = 3  # pull requests in a row that fail on their own before the rest is given up
 
 _INDEX = "number title url isDraft state createdAt body files(first: 100) { totalCount nodes { path } }"
 _FIELDS = f"""{_INDEX}
@@ -111,8 +113,9 @@ def _graphql(http: Http, query: str, variables: dict[str, Any]) -> dict[str, Any
         try:
             status, data = http.post_json(GRAPHQL, body)
         except RateLimited as exc:
-            if exc.wait is None:
+            if exc.wait is None or http.waited + exc.wait > MAX_WAIT:
                 raise
+            http.waited += exc.wait
             time.sleep(exc.wait)  # the per-minute limit; a second refusal is passed on
             status, data = http.post_json(GRAPHQL, body)
     except TimedOut as exc:
@@ -208,10 +211,11 @@ def numbers_for_paths(http: Http, repo: str, paths: list[str], per_path: int = 5
 def pulls_by_number(http: Http, repo: str, numbers: list[int], failed: list[int]) -> Iterator[Pull]:
     """
     Pull requests in full, by number, as they arrive. Numbers that are issues or were deleted are
-    left out; numbers that could not be read are added to `failed`.
+    left out; numbers that could not be read are added to `failed`. When GitHub fails on several in a
+    row it is GitHub, not the pull requests: the rest is given up instead of waiting for each.
     """
     owner, name = repo.split("/", 1)
-    queue, size = list(numbers), PAGE
+    queue, size, in_a_row = list(numbers), PAGE, 0
     while queue:
         chunk = queue[:size]
         fields = " ".join(f"p{n}: pullRequest(number: {int(n)}) {{ {_FIELDS} }}" for n in chunk)
@@ -222,13 +226,17 @@ def pulls_by_number(http: Http, repo: str, numbers: list[int], failed: list[int]
             if len(chunk) > 1:
                 size = max(1, len(chunk) // 3)
                 continue
+            in_a_row += 1
+            if in_a_row >= MAX_FAILURES:
+                failed += queue
+                return
             failed += chunk
             queue = queue[1:]
             continue
         except (NetworkError, RateLimited):
             failed += queue
             raise
-        queue = queue[len(chunk) :]
+        queue, in_a_row = queue[len(chunk) :], 0
         for n in chunk:
             node = repo_data.get(f"p{n}")
             if isinstance(node, dict) and node.get("number") == n:
