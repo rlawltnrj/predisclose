@@ -82,13 +82,14 @@ draft may write the behaviour down as a rule. This check reads those texts:
   only, never by your hints.
 - Comments in the affected file.
 
-A passage is listed when it contains a telling phrase near one of your hints. Being attached to the
-affected file, or naming it, counts as one hint:
+A passage is listed when it contains a telling phrase near one of your hints. A hint is a keyword, a
+function, or the place: the passage names the affected file, or belongs to it (a comment inside it, a
+pull request that changes it):
 
 | Level | Rule |
 |---|---|
-| strong | words such as *by design*, *out of scope*, *does not cover*, *bypass*, *can still*, with one hint in the same passage and a second one in it or next to it |
-| medium | such words with one hint; security words with two hints; or a pull request that changes the affected file and has security words in its title, names a GHSA or CVE id, or names one of your hints without saying "security" (a quiet fix) |
+| strong | words such as *by design*, *out of scope*, *does not cover*, *bypass*, *can still*, with a keyword, function or file name in the same passage and a second hint in it or next to it |
+| medium | such words with one keyword, function or file name (the place alone is enough only if you gave nothing else); security words with two hints; or a pull request that changes the affected file and has security words in its title, names a GHSA or CVE id, or names one of your hints without saying "security" (a quiet fix) |
 | info | anything looser, such as a pull request that names only one of several hints; at most 20 are kept |
 
 "This is *not* intended" counts as an admitted gap, not as intended behaviour. The wording is
@@ -98,6 +99,7 @@ Limits and failures are shown, not hidden:
 
 - When there are more related pull requests than the check reads (75 open, 60 merged or closed, the
   added lines of 40), those that change the affected file come first and a note gives the numbers.
+- Private repositories are not read, even when your token could open them.
 - If something could not be read, the summary says what. With no match, the result is then an error,
   not "none". Matches found before a failure are kept.
 - Keywords found in more than 15% of the listed pull requests (when at least 30 are listed), and the

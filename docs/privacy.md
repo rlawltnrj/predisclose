@@ -12,7 +12,7 @@ does not leak one.
 | commit sha of the tested version (repository-only checks) | OSV |
 | repository name, version or commit, package name (in tag guesses such as `name-1.2.3`), file paths you passed | GitHub API |
 | numbers of the pull requests to read in full, and paging positions (public-discussion check) | GitHub API |
-| paths of the affected files and of security, permission and specification documents (public-discussion check; for `--docs-repo`, of up to 40 documents in that repository) | raw.githubusercontent.com |
+| paths of the affected files and of security, permission and specification documents (public-discussion check; for `--docs-repo`, of up to 40 documents in that repository) | raw.githubusercontent.com; if it answers with anything other than the file or "not found", the same path is read through the GitHub API |
 | repository name | raw.githubusercontent.com (to read `SECURITY.md`; if it answers with anything other than the file or "not found", the same path is read through the GitHub API) |
 | project homepage host name | your DNS resolver, then that host (to read `/.well-known/security.txt`) |
 
@@ -23,7 +23,7 @@ homepage URL is dropped. Redirects are followed only to the same host over https
 shown by `--show-queries`, and a redirect that is not followed is shown too.
 
 If you set `GITHUB_TOKEN` (or `GH_TOKEN`), GitHub sees which account made each GitHub API request above
-(repository, version, file paths, pull request numbers). The token is sent only to `api.github.com`. Leave it unset if
+(repository, version, all file and document paths above, pull request numbers). The token is sent only to `api.github.com`. Leave it unset if
 you do not want these lookups tied to your account; you will be limited to 60 requests an hour.
 
 CWE ids, function names and keywords are **not** sent: matching happens locally, after the public

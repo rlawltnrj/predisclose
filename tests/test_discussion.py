@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -47,6 +48,7 @@ class Server:
         self.sent: list[str] = []
         self.refuse: list[httpx.Response] = []  # answers to the next GraphQL requests
         self.broken: tuple[str, ...] = ()  # parts of URLs that answer 503
+        self.private: tuple[str, ...] = ()
 
     def http(self, token="t"):
         return Http(use_cache=False, token=token, transport=httpx.MockTransport(self))
@@ -59,10 +61,12 @@ class Server:
         if url == "https://api.github.com/graphql":
             return self.refuse.pop(0) if self.refuse else self.graphql(json.loads(request.content))
         for repo, files in self.trees.items():
+            if url == f"https://api.github.com/repos/{repo}":
+                return httpx.Response(200, json={"private": repo in self.private})
             if f"/repos/{repo}/git/trees/" in url:
                 return httpx.Response(200, json={"tree": [{"path": p, "type": "blob"} for p in files]})
             if url.startswith(f"https://raw.githubusercontent.com/{repo}/HEAD/"):
-                path = url.split("/HEAD/", 1)[1]
+                path = unquote(url.split("/HEAD/", 1)[1])
                 return httpx.Response(200, text=files[path]) if path in files else httpx.Response(404)
         if "/pulls/" in url:
             number = int(url.split("/pulls/")[1].split("/")[0])
@@ -261,11 +265,22 @@ def test_added_lines_of_a_rejected_pull_request():
 def test_separate_changes_are_not_read_as_one_sentence():
     patch = "@@ -2 +2 @@\n+Resolve the symlink\n x\n@@ -600 +600 @@\n+This other case is by design.\n x"
     changed = [{"filename": "docs/security.md", "patch": patch}]
-    server = Server(opened=[pr(8, paths=["docs/security.md"])], patches={8: changed})
-    assert not [e for e in run(server, words=["symlink"], files=()).evidence if e.level == "strong"]
+    server = Server(opened=[pr(8, title="Symlink notes", paths=["docs/security.md"])], patches={8: changed})
+    result = run(server, files=())
+    assert any("/pulls/8/files" in line for line in server.sent)
+    assert result.status == "none"
 
 
-@pytest.mark.parametrize("text", ["A symlink here is not intended.", "This symlink isn't by design."])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A symlink here is not intended.",
+        "This symlink isn't by design.",
+        "A symlink is *not* intended.",
+        "A symlink isn\u2019t by design.",
+        "This symlink is __not__ by design.",
+    ],
+)
 def test_negated_intention_is_a_known_gap(text):
     hit = discussion.read_text(text, discussion.Hints([FILE], [], ["symlink"]), here=True)
     assert hit.kind == "limit"
@@ -396,7 +411,104 @@ def test_malformed_answers_do_not_crash_the_run(repository):
     finding = Finding(repo=REPO, version="1", files=[FILE], keywords=["symlink"])
     report = run_check(server.http(), finding, ("discussion", "route"))
     assert [r.check for r in report.results] == ["public_discussion", "where_to_report"]
-    assert report.results[0].status in ("none", "error")
+    assert any("/graphql" in line for line in server.sent)
+    assert report.results[0].status == "error"
+
+
+@pytest.mark.parametrize("tree", [[None], {"a": 1}, [{"type": "blob"}]])
+def test_malformed_file_list_keeps_what_was_found(tree):
+    server = Server(opened=[pr(8, body="A symlink is by design.", paths=[FILE])])
+    original = server.__call__
+
+    def broken(request):
+        return httpx.Response(200, json={"tree": tree}) if "/git/trees/" in str(request.url) else original(request)
+
+    http = Http(use_cache=False, token="t", transport=httpx.MockTransport(broken))
+    result = discussion.check(http, Finding(repo=REPO, version="1", files=[FILE], keywords=["symlink"]))
+    assert result.evidence[0].id == "#8"
+
+
+def test_unexpected_failure_in_one_step_keeps_the_others(monkeypatch):
+    monkeypatch.setattr(discussion.Reading, "documents", lambda *a, **k: 1 / 0)
+    result = run(Server(opened=[pr(8, body="A symlink is by design.", paths=[FILE])]))
+    assert result.level == "strong"
+    assert "unexpected data (ZeroDivisionError)" in result.summary
+
+
+def test_empty_pull_request_objects_count_as_unread():
+    server = Server(opened=[pr(8, body="symlink", paths=[FILE])])
+    original = server.graphql
+
+    def hollow(body):
+        if "p8: pullRequest" in body["query"]:
+            return httpx.Response(200, json={"data": {"repository": {"p8": {}}}})
+        return original(body)
+
+    server.graphql = hollow
+    assert "1 related open pull request could not be read" in run(server).summary
+    page = {"totalCount": 1, "pageInfo": {"hasNextPage": False}, "nodes": [None]}
+    server.graphql = lambda body: httpx.Response(200, json={"data": {"repository": {"pullRequests": page}}})
+    assert "could not be read" in pulls.index(server.http(), REPO, "OPEN", 10).gap
+
+
+def test_private_repositories_are_not_read():
+    server = Server(opened=[pr(8, body="A symlink is by design.", paths=[FILE])], docs={"acme/docs": {"a.md": "x"}})
+    server.private = (REPO,)
+    assert run(server).status == "skipped"
+    server.private = ("acme/docs",)
+    assert run(server, docs="acme/docs").status == "skipped"
+    assert not any("graphql" in line or "/git/trees/" in line for line in server.sent)
+    server.private, server.broken = (), (f"/repos/{REPO}",)
+    assert run(server).status == "error"
+
+
+def test_open_pull_request_linked_only_through_a_commit():
+    many = [f"src/gen/{i}.py" for i in range(120)]
+    big = pr(8, paths=many, comments=["A symlink is by design."])
+    result = run(Server(opened=[big], linked=[(8, REPO)]))
+    assert (result.evidence[0].id, result.evidence[0].level) == ("#8", "medium")
+    assert any("changed more than 100 files" in n for n in result.notes)
+
+
+def test_a_change_github_does_not_show_is_a_gap():
+    server = Server(opened=[pr(8, paths=[FILE])], patches={8: [{"filename": FILE, "additions": 3}]})
+    result = run(server)
+    assert result.status == "error"
+    assert "does not show the change of #8" in result.summary
+
+
+def test_timeouts_are_asked_again_in_smaller_batches():
+    server = Server(opened=[pr(n, body="symlink", paths=[FILE], comments=["by design: symlink"]) for n in range(1, 21)])
+    original = server.graphql
+
+    def slow(body):
+        if body["variables"].get("size", 0) > 25 or body["query"].count(": pullRequest(") > 1:
+            raise httpx.ReadTimeout("slow")
+        return original(body)
+
+    server.graphql = slow
+    result = run(server)
+    assert "Not everything" not in result.summary
+    assert sum(e.level == "strong" for e in result.evidence) == 20
+
+
+def test_file_names_with_special_characters():
+    server = Server(files={FILE: "x\n", "docs/security#1 a.md": "A symlink mount_mode is by design.\n"})
+    result = run(server, words=["symlink", "mount_mode"])
+    assert result.evidence[0].title == "docs/security#1 a.md"
+    assert result.evidence[0].url.endswith("docs/security%231%20a.md")
+
+
+def test_only_a_file_is_given():
+    server = Server(files={FILE: "# This is by design.\n"}, opened=[pr(8, title="Tidy", paths=[FILE])])
+    result = run(server, words=())
+    assert [(e.source, e.level) for e in result.evidence] == [("code", "medium")]
+
+
+def test_security_document_that_describes_the_problem():
+    text = "There is a security issue with symlink and mount_mode.\n"
+    result = run(Server(files={FILE: "x\n", "SECURITY.md": text}), words=["symlink", "mount_mode"])
+    assert [(e.source, e.level) for e in result.evidence] == [("docs", "medium")]
 
 
 def test_anonymous_listing_failure_is_an_error():

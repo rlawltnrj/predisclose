@@ -85,6 +85,9 @@ def _cue(text: str) -> tuple[str, str] | None:
 _NOISE = re.compile(r"^[ \t]*[-*] \[[ xX]\].*$|<[a-zA-Z/][^<>]{0,300}>", re.MULTILINE)
 
 
+_EMPHASIS = re.compile(r"(?<!\w)_{1,2}([^_\s][^_]{0,80})_{1,2}(?!\w)")
+
+
 def _without(text: str, start: str, end: str) -> str:
     """Drop every start...end block in one pass (a regular expression is quadratic on hostile text)."""
     kept, at = [], 0
@@ -103,7 +106,7 @@ def passages(text: str) -> list[str]:
     text = _without(_without(text[:MAX_TEXT], "<!--", "-->"), "<details>", "</details>")
     text = _NOISE.sub(" ", text)
     for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.|#{1,6}|\|)\s)", text):
-        flat = " ".join(block.split())
+        flat = _EMPHASIS.sub(r"\1", " ".join(block.split()).replace("\u2019", "'").replace("*", ""))
         out += [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z`\"'(\[])", flat) if len(s) > 12]
     return out
 
@@ -163,12 +166,14 @@ def read_text(text: str, hints: Hints, *, here: bool) -> Hit | None:
     The most telling passage of one text. `here` means the text is attached to the affected file
     (a review comment on it, a comment inside it), which counts as naming the place.
 
-    strong: a telling phrase, a hint in the same passage, and a second hint next to it
-    medium: a telling phrase and one hint; or security words, a hint, and a second hint
+    strong: a telling phrase, a hint in the same passage, and a second hint in it or next to it
+    medium: a telling phrase and one hint; or security words, a hint, and a second hint. The place
+            alone is enough only when the user gave no keyword or function to look for.
     info:   a telling phrase or security words with less than that
     """
     best: Hit | None = None
     best_rank: tuple[int, bool, int] = (-1, False, 0)
+    place_only = not (hints.keywords or hints.functions)
     parts = passages(text)
     for i, part in enumerate(parts):
         cue = _cue(part)
@@ -184,7 +189,7 @@ def read_text(text: str, hints: Hints, *, here: bool) -> Hit | None:
             level = "medium" if inside and count >= 2 else "info"
         elif inside and count >= 2:
             level = "strong"
-        elif inside or (here and near):
+        elif inside or (here and (near or place_only)):
             level = "medium"
         else:
             level = "info"
@@ -333,10 +338,13 @@ class Reading:
 
         patches = [MAX_PATCHES, 0]  # left, skipped
         partial = 0
-        count_open, cut = self._read_related(opened.pulls, [], MAX_DEEP, "open", affected, patches)
-        partial += cut
         now_open = {p.number for p in opened.pulls}
-        past = [n for n in linked if n not in now_open]
+        now, past = [n for n in linked if n in now_open], [n for n in linked if n not in now_open]
+        count_open, cut = self._read_related(opened.pulls, now, MAX_DEEP, "open", affected, patches)
+        partial += cut
+        if hidden := sum(p.more_files and not affected & set(p.paths) for p in [*opened.pulls, *closed.pulls]):
+            what = plural(hidden, "listed pull request")
+            self.notes.append(f"{what} changed more than 100 files; only the first 100 names were compared.")
         count_past, cut = self._read_related(closed.pulls, past, MAX_PAST, "merged or closed", affected, patches)
         partial += cut
         if patches[1]:
@@ -394,8 +402,11 @@ class Reading:
             patches[1] += 1
         elif spec:
             patches[0] -= 1
+            hidden: list[str] = []
             try:
-                texts += pulls.added_lines(self.http, self.repo, pull, spec)
+                texts += pulls.added_lines(self.http, self.repo, pull, spec, hidden)
+                if hidden:
+                    self.gap(f"GitHub does not show the change of #{pull.number} to {', '.join(hidden[:3])}")
             except (RateLimited, NetworkError) as exc:
                 self.gap(str(exc))
         ev = _pull_evidence(pull, texts, self.hints, affected)
@@ -431,13 +442,13 @@ class Reading:
         limit = MAX_DOCS if own else MAX_OTHER_DOCS
         count = failed = 0
         for path in docs[:limit]:
-            text, answered = github.read_file(self.http, repo, path)
-            failed += not answered
-            if text is None:
+            text, _ = github.read_file(self.http, repo, path)
+            if text is None:  # it is in the file list, so "missing" is a failure too
+                failed += 1
                 continue
             count += 1
             hit = read_text(self.text(text), self.hints, here=False)
-            if hit and hit.kind != "security" and hit.level != "info":
+            if hit and hit.level != "info":
                 url = f"https://github.com/{repo}/blob/HEAD/{quote(path)}"
                 reasons = _reasons("a document", hit)
                 self.evidence.append(_item("docs", posixpath.basename(path), path, url, None, hit.level, reasons))
@@ -459,7 +470,7 @@ class Reading:
             count += 1
             for number, comment in comment_blocks(text):
                 hit = read_text(self.text(comment), self.hints, here=True)
-                if hit and hit.kind != "security" and hit.words and hit.level != "info":
+                if hit and hit.level != "info":
                     url = f"https://github.com/{self.repo}/blob/HEAD/{quote(path)}#L{number}"
                     ident = f"{posixpath.basename(path)}:{number}"
                     reasons = _reasons("a code comment", hit)
@@ -523,6 +534,13 @@ def check(http: Http, finding: Finding, docs_repo: str | None = None) -> CheckRe
             NAME, "skipped", "none", "Need --file, --function or --keyword (3 letters or more, not the project's name)."
         )
 
+    for repo in filter(None, (finding.repo, docs_repo)):
+        public = github.is_public(http, repo) if http.token else True  # a token may open private repositories
+        if public is False:
+            return CheckResult(NAME, "skipped", "none", f"{repo} is private; only public discussions are read.")
+        if public is None:
+            return CheckResult(NAME, "error", "none", f"GitHub did not say whether {repo} is public.")
+
     reading = Reading(http, finding.repo, hints, [])
     for typed in finding.files:
         paths, notes = resolve_paths(http, finding.repo, ["HEAD"], typed)
@@ -534,11 +552,8 @@ def check(http: Http, finding: Finding, docs_repo: str | None = None) -> CheckRe
     if not hints.keywords:
         reading.notes.append("Add --keyword (feature, role or option names; matched locally) to find more.")
 
-    if http.token:
-        reading.pull_requests()
-    else:
-        reading.open_descriptions()
     for step in (
+        reading.pull_requests if http.token else reading.open_descriptions,
         lambda: reading.documents(finding.repo, own=True),
         lambda: reading.documents(docs_repo, own=False) if docs_repo else None,
         reading.code_comments,
@@ -547,4 +562,6 @@ def check(http: Http, finding: Finding, docs_repo: str | None = None) -> CheckRe
             step()
         except (RateLimited, NetworkError) as exc:
             reading.gap(str(exc))
+        except Exception as exc:  # unexpected data must not discard what was already found
+            reading.gap(f"unexpected data ({type(exc).__name__})")
     return reading.result()

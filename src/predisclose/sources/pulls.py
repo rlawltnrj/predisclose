@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from predisclose.http import Http, NetworkError, RateLimited
+from predisclose.http import Http, NetworkError, RateLimited, TimedOut
 from predisclose.sources.github import API
 
 GRAPHQL = f"{API}/graphql"
@@ -53,6 +53,7 @@ class Pull:
     paths: list[str] = field(default_factory=list)
     texts: list[Text] = field(default_factory=list)
     partial: bool = False  # it has more files or comments than were read
+    more_files: bool = False  # more changed files than the listing shows
 
     def label(self) -> str:
         return ("draft " if self.draft and self.state == "open" else "") + f"{self.state} pull request"
@@ -86,6 +87,7 @@ def _parse(node: dict[str, Any]) -> Pull:
         date=str(node.get("createdAt") or "")[:10],
         paths=[str(f.get("path")) for f in _nodes(node.get("files")) if f.get("path")],
         partial=any(_cut(node.get(k)) for k in ("files", "comments", "reviews")),
+        more_files=_cut(node.get("files")),
     )
     pull.texts.append(Text("description", str(node.get("body") or ""), pull.url))
     for c in _nodes(node.get("comments")):
@@ -106,12 +108,15 @@ def _graphql(http: Http, query: str, variables: dict[str, Any]) -> dict[str, Any
     """
     body = {"query": query, "variables": variables}
     try:
-        status, data = http.post_json(GRAPHQL, body)
-    except RateLimited as exc:
-        if exc.wait is None:
-            raise
-        time.sleep(exc.wait)  # the per-minute limit; a second refusal is passed on
-        status, data = http.post_json(GRAPHQL, body)
+        try:
+            status, data = http.post_json(GRAPHQL, body)
+        except RateLimited as exc:
+            if exc.wait is None:
+                raise
+            time.sleep(exc.wait)  # the per-minute limit; a second refusal is passed on
+            status, data = http.post_json(GRAPHQL, body)
+    except TimedOut as exc:
+        raise TooBig(str(exc)) from exc
     if status in (502, 503, 504) or (status == 200 and not isinstance(data, dict)):
         raise TooBig(f"GitHub GraphQL gave no usable answer (HTTP {status})")
     if not isinstance(data, dict):
@@ -163,8 +168,11 @@ def index(http: Http, repo: str, states: str, limit: int) -> Listing:
             out.gap = "GitHub GraphQL left out the pull request list"
             break
         out.total = page["totalCount"] if isinstance(page.get("totalCount"), int) else out.total
-        found = [_parse(n) for n in _nodes(page)]
+        found = [p for p in map(_parse, _nodes(page)) if p.number]
         out.pulls += found
+        sent = page.get("nodes")
+        if not isinstance(sent, list) or len(sent) != len(found):
+            out.gap = "GitHub GraphQL sent entries that could not be read"
         info = page.get("pageInfo") if isinstance(page.get("pageInfo"), dict) else {}
         if not info.get("hasNextPage"):
             break
@@ -223,9 +231,9 @@ def pulls_by_number(http: Http, repo: str, numbers: list[int], failed: list[int]
         queue = queue[len(chunk) :]
         for n in chunk:
             node = repo_data.get(f"p{n}")
-            if isinstance(node, dict):
+            if isinstance(node, dict) and node.get("number") == n:
                 yield _parse(node)
-            elif f"p{n}" not in repo_data:
+            elif node is not None or f"p{n}" not in repo_data:
                 failed.append(n)
 
 
@@ -248,8 +256,11 @@ def open_pull_bodies(http: Http, repo: str) -> list[Pull]:
     return out
 
 
-def added_lines(http: Http, repo: str, pull: Pull, wanted: set[str]) -> list[Text]:
-    """Lines a pull request adds to the `wanted` paths. Only directly consecutive lines stay together."""
+def added_lines(http: Http, repo: str, pull: Pull, wanted: set[str], hidden: list[str]) -> list[Text]:
+    """
+    Lines a pull request adds to the `wanted` paths. Only directly consecutive lines stay together.
+    Paths whose change GitHub does not show (very large ones) are added to `hidden`.
+    """
     status, data = http.get_json(f"{API}/repos/{repo}/pulls/{pull.number}/files", params={"per_page": 100})
     if status != 200 or not isinstance(data, list):
         raise NetworkError(f"GitHub did not show the changes of #{pull.number} (HTTP {status})")
@@ -259,7 +270,7 @@ def added_lines(http: Http, repo: str, pull: Pull, wanted: set[str]) -> list[Tex
         if path not in wanted:
             continue
         if not f.get("patch") and f.get("additions"):
-            pull.partial = True  # GitHub leaves out very large patches
+            hidden.append(path)
         run: list[str] = []
         for line in [*str(f.get("patch") or "").splitlines(), ""]:
             if line.startswith("+"):

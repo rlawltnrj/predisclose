@@ -49,6 +49,10 @@ class NetworkError(Exception):
     pass
 
 
+class TimedOut(NetworkError):
+    pass
+
+
 def default_cache_dir() -> Path:
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "predisclose"
@@ -195,6 +199,8 @@ class Http:
                 response = self._client.request(
                     method, current, params=current_params, json=body, headers=headers
                 )
+            except httpx.TimeoutException as exc:
+                raise TimedOut(f"{method} {current}: {type(exc).__name__}") from exc
             except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
                 raise NetworkError(f"{method} {current}: {exc}") from exc
             if not response.is_redirect:
