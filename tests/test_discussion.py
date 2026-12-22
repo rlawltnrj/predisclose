@@ -680,3 +680,51 @@ def test_an_unknown_documents_repository_is_a_gap():
     result = run(server, docs="acme/typo")
     assert result.status == "found"
     assert "acme/typo was not found" in result.summary
+
+
+@pytest.mark.parametrize(("text", "kind"), [
+    ("A symlink bypass is not a vulnerability.", "intended"),
+    ("It is allowed when mounted; this is by design, and links can still be followed.", "intended"),
+    ("Allowed when mounted, so links can still be followed.", "limit"),
+])  # fmt: skip
+def test_which_phrase_of_a_sentence_counts(text, kind):
+    assert discussion._cue(text)[0] == kind
+
+
+def test_a_telling_phrase_ranks_above_pull_requests_that_only_name_the_hints():
+    loose = [pr(n, title=f"Move symlink and mount_mode {n}", state="MERGED", paths=["a.py"]) for n in range(10, 40)]
+    telling = pr(5, body="A symlink can still escape the root.", state="MERGED", paths=["b.py"])
+    others = [pr(n, state="MERGED", paths=["c.py"]) for n in range(100, 400)]  # so that the words are not too common
+    result = run(Server(closed=[*loose, telling, *others]), words=("symlink", "mount_mode"))
+    assert result.evidence[0].id == "#5"
+
+
+def test_a_loose_match_does_not_hide_that_github_failed():
+    server = Server(files={FILE: "x = 1\n", "SECURITY.md": "Symlink traversal is a security problem we know about.\n"})
+    server.graphql = lambda body: httpx.Response(502)
+    result = run(server)
+    assert (result.status, result.level) == ("error", "info")
+    assert result.evidence
+
+
+def test_a_short_function_name_is_not_a_file_extension():
+    hints = discussion.Hints([], ["lock"], [])
+    assert not hints.words("poetry.lock is out of scope")
+    assert hints.words("self.lock() is out of scope") == ["lock"]
+
+
+def test_a_failed_file_list_keeps_the_rest():
+    server = Server(opened=[pr(5, body="A symlink is by design.", paths=[FILE])])
+    seen = []
+
+    def flaky(request):
+        if "/git/trees/" in str(request.url):
+            seen.append(1)
+            if len(seen) == 2:
+                raise httpx.ReadTimeout("slow")
+        return Server.__call__(server, request)
+
+    http = Http(use_cache=False, token="t", transport=httpx.MockTransport(flaky))
+    result = discussion.check(http, Finding(repo=REPO, version="1", files=[FILE], keywords=["symlink"]))
+    assert (result.status, result.level) == ("found", "strong")
+    assert "could not be listed" in result.summary

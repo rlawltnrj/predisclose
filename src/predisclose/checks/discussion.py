@@ -59,7 +59,7 @@ ADVISORY_ID = re.compile(r"\bGHSA(?:-[0-9a-z]{4}){3}\b|\bCVE-\d{4}-\d{4,}\b", re
 _INTENDED_ANY_CASE = re.compile(INTENDED.pattern, re.IGNORECASE)
 # Phrases that describe what code does, not what its authors want. A sentence that also admits a gap
 # ("there is no permission check, so a guest can still ...") is about the gap.
-_DESCRIPTIVE = re.compile(r"(?:no|without|allow)", re.IGNORECASE)
+_DESCRIPTIVE = re.compile(r"(?:no|without)\b|allow", re.IGNORECASE)
 _NEGATED = re.compile(r"(?:\bnot|n't|\bnever) (?:an? |the |really |actually |being )?$", re.IGNORECASE)
 DOC_FILE = re.compile(r"\.(?:md|mdx|rst|adoc|txt)$", re.IGNORECASE)
 DOC_TOPIC = re.compile(
@@ -71,18 +71,20 @@ COMMENT = re.compile(r"(?:^\s*(?:#|//|/\*|\*|--|<!--|;|\"\"\"|''')|\s(?://|#)\s)
 
 def _cue(text: str) -> tuple[str, str] | None:
     """("intended" | "limit" | "security", matched words) for the most telling phrase in a passage."""
+    gap = LIMITED.search(text)
+    described = False
     for m in _INTENDED_ANY_CASE.finditer(text):
         words = m.group(0)
         if words[:4].lower() in ("shal", "must") and not words[:4].isupper():
             continue  # "must" is an ordinary word; MUST and SHALL are requirement language
         if _NEGATED.search(text[max(0, m.start() - 24) : m.start()]):
             return "limit", f"not {words}"  # "this is not intended": a known problem, not a feature
-        if _DESCRIPTIVE.match(words) and (gap := LIMITED.search(text)):
-            return "limit", gap.group(0)
+        if gap and _DESCRIPTIVE.match(words):
+            described = True  # a later "by design" in the same sentence still wins
+            continue
         return "intended", words
-    m = LIMITED.search(text)
-    if m:
-        return "limit", m.group(0)
+    if gap or described:
+        return "limit", gap.group(0) if gap else ""
     m = SECURITY_TERMS.search(text)
     return ("security", m.group(0)) if m else None
 
@@ -144,8 +146,12 @@ class Hints:
 
 
 def _called(text: str, function: str) -> bool:
-    """`self.name` and `module.name` are the function too, which `token` leaves out for file names."""
-    return re.search(rf"(?<=\.){re.escape(function)}(?![A-Za-z0-9_])", text) is not None
+    """
+    `self.name` and `module.name` are the function too, which `token` leaves out for file names. A short
+    name must look like a call: "poetry.lock" is a file, not lock().
+    """
+    end = r"(?![A-Za-z0-9_])" if len(function) >= 6 else r"\s*\("
+    return re.search(rf"(?<=\.){re.escape(function)}{end}", text) is not None
 
 
 def _too_short(word: str) -> bool:
@@ -252,13 +258,14 @@ def _related(pull: Pull, hints: Hints, affected: set[str]) -> bool:
     return bool(hints.files_in(text)) or (needed > 0 and len(hints.words(text)) >= needed)
 
 
-def _order(e: Evidence, hints: Hints) -> tuple[int, bool, int, str]:
-    """Level first, then whether the affected file is changed, how many hints it names, and date."""
+def _order(e: Evidence, hints: Hints) -> tuple[int, bool, bool, int, str]:
+    """Level, a telling phrase, whether the affected file is changed, how many hints it names, and date."""
     text = " ".join([e.title, *e.reasons])
-    return LEVELS.index(e.level), CHANGES in text, len(hints.words(text)), e.date or ""
+    return LEVELS.index(e.level), NAMED_ONLY not in text, CHANGES in text, len(hints.words(text)), e.date or ""
 
 
 CHANGES = "changes the affected file"
+NAMED_ONLY = "without a telling phrase near them"
 
 
 def _pull_evidence(pull: Pull, texts: list[Text], hints: Hints, affected: set[str]) -> Evidence | None:
@@ -302,7 +309,7 @@ def _named_only(pull: Pull, texts: list[Text], hints: Hints) -> Evidence | None:
     words = _unique(w for t in [Text("title", pull.title, pull.url), *texts] for w in hints.words(t.body))
     if len(words) < 2:
         return None
-    reasons = [pull.label(), f"names {', '.join(words[:6])}, without a telling phrase near them"]
+    reasons = [pull.label(), f"names {', '.join(words[:6])}, {NAMED_ONLY}"]
     return _item("github", f"#{pull.number}", pull.title, pull.url, pull.date, "info", reasons)
 
 
@@ -539,7 +546,9 @@ class Reading:
         summary = f"{coverage} {strong} strong and {plural(medium, 'medium match', 'medium matches')}"
         summary += ": read them before reporting." if strong + medium else ", only loosely related ones."
         level = max_level([e.level for e in self.evidence])
-        return CheckResult(NAME, "found", level, summary, self.evidence, self.notes)
+        # A loose match does not make up for what was not read.
+        status = "error" if self.gaps and not strong + medium else "found"
+        return CheckResult(NAME, status, level, summary, self.evidence, self.notes)
 
 
 def comment_blocks(source: str) -> list[tuple[int, str]]:
@@ -584,8 +593,12 @@ def check(http: Http, finding: Finding, docs_repo: str | None = None) -> CheckRe
         paths, notes = resolve_paths(http, finding.repo, ["HEAD"], typed)
         reading.affected += [p for p in paths if p not in reading.affected]
         reading.notes += notes
-    if listing := github.tree_paths(http, finding.repo, "HEAD") if finding.files else None:
-        reading.listed = set(listing[0]) & set(reading.affected)
+    try:
+        listing = github.tree_paths(http, finding.repo, "HEAD") if finding.files else None
+    except (RateLimited, NetworkError) as exc:
+        reading.gap(f"the files of {finding.repo} could not be listed ({exc})")
+    else:
+        reading.listed = set(listing[0]) & set(reading.affected) if listing else set()
     hints.files += [p for p in reading.affected if p not in hints.files]
     if short := [w.strip() for w in [*keywords, *finding.functions] if w.strip() and _too_short(w)]:
         reading.notes.append(f"Too short to tell anything apart, so not used: {', '.join(short)}")
